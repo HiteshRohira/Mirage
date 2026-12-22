@@ -12,6 +12,17 @@ import android.widget.FrameLayout;
 
 /** Shared, allocation-light material and type for the ambient launcher. */
 final class NativeTheme {
+    /** Type ramp in {@link #px} units (1280-wide screen; x1.5 at 1080p).
+     *  Nothing on a TV goes below {@link #CAPTION}: it is read from a sofa. */
+    static final float DISPLAY = 40, TITLE = 26, ROW = 18, BODY = 16, CAPTION = 14;
+    /** Text on glass, then on the solid selected row. */
+    static final int TEXT = 0xFFF6F5F8, TEXT_DIM = 0xB3F6F5F8;
+    static final int ON_SELECTED = 0xFF15151A, ON_SELECTED_DIM = 0xFF5B5A63;
+    /** One status vocabulary for every dot, badge and toggle. */
+    static final int OK = 0xFF5FD08F, BUSY = 0xFFF2C46B, ERROR = 0xFFFF7A6E, ACTIVE = 0xFF7DB4FF, OFF = 0x66FFFFFF;
+    /** Corner radii: sheet > card > row, so nested corners stay concentric. */
+    static final float R_SHEET = 30, R_CARD = 20, R_ROW = 16;
+
     private static Typeface light, regular, medium;
     static synchronized void init(Context context) {
         if (regular != null) return;
@@ -82,7 +93,7 @@ final class NativeTheme {
     /** The shared right-edge glass sheet used by Control Center and Bluetooth. */
     static FrameLayout sheet(Context c) {
         FrameLayout card = new FrameLayout(c);
-        card.setBackground(glass(c, 30, true));
+        card.setBackground(glass(c, R_SHEET, true));
         card.setElevation(px(c, 18));
         card.setClipToOutline(true);
         return card;
