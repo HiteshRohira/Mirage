@@ -116,7 +116,7 @@ main:not(.ready) .pad-hint{visibility:hidden}
 
 /* ── Bottom sheets ── */
 .scrim{position:fixed;inset:0;background:rgba(0,0,0,.62);animation:fade .18s ease}
-.sheet{position:fixed;left:0;right:0;bottom:var(--kb,0px);margin:0 auto;max-width:460px;max-height:calc(var(--vvh,100%) - 24px);overflow:hidden auto;overscroll-behavior:contain;touch-action:pan-y;scrollbar-width:none;
+.sheet{outline:none;position:fixed;left:0;right:0;bottom:var(--kb,0px);margin:0 auto;max-width:460px;max-height:calc(var(--vvh,100%) - 24px);overflow:hidden auto;overscroll-behavior:contain;touch-action:pan-y;scrollbar-width:none;
   background:var(--plate);border-radius:var(--r-sheet) var(--r-sheet) 0 0;padding:24px var(--side) calc(20px + env(safe-area-inset-bottom));
   transition:bottom .18s ease;animation:rise .24s cubic-bezier(.2,.8,.2,1);
   box-shadow:0 160px 0 var(--plate)}   /* solid fill behind the phone keyboard's rounded corners */

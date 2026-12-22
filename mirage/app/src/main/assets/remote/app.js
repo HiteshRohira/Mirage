@@ -13,7 +13,9 @@ const feedback=(text,ms=5000)=>{clearTimeout(feedbackTimer);if($('feedback').tex
 function haptic(){
   if(!haptics)return;
   if(navigator.vibrate){navigator.vibrate(8);return;}
-  $('hapticLabel').click();
+  // Safari on a Mac moves focus to the switch; give it back.
+  const focused=document.activeElement;$('hapticLabel').click();
+  if(document.activeElement!==focused){document.activeElement.blur();focused?.focus?.({preventScroll:true});}
 }
 
 // ── Buttons ──
@@ -139,8 +141,8 @@ const sheetOpen=()=>sheets.some(isOpen);
 // Sheets are modal dialogs: the page behind is inert for screen readers and
 // focus returns to where it was when the sheet closes.
 let sheetReturnFocus=null;
-function openSheet(id){if(!sheetOpen())sheetReturnFocus=document.activeElement;sheets.forEach(s=>$(s).hidden=s!==id);$('scrim').hidden=false;$('app').inert=true;if(id==='pairPanel')setTimeout(()=>$('pin').focus(),250);if(id==='keyboardPanel')$('tvText').focus();}
-function closeSheets(){sheets.forEach(s=>$(s).hidden=true);$('scrim').hidden=true;$('app').inert=false;document.activeElement?.blur?.();const back=sheetReturnFocus;sheetReturnFocus=null;if(back&&back!==document.body&&back.isConnected)back.focus?.({preventScroll:true});}
+function openSheet(id){cancelTouches();if(!sheetOpen())sheetReturnFocus=document.activeElement;sheets.forEach(s=>$(s).hidden=s!==id);$('scrim').hidden=false;$('app').inert=true;if(id==='keyboardPanel')$('tvText').focus();else $(id).focus({preventScroll:true});if(id==='pairPanel')setTimeout(()=>$('pin').focus(),250);}
+function closeSheets(){endDrag();sheets.forEach(s=>$(s).hidden=true);$('scrim').hidden=true;$('app').inert=false;document.activeElement?.blur?.();const back=sheetReturnFocus;sheetReturnFocus=null;if(back&&back!==document.body&&back.isConnected)back.focus?.({preventScroll:true});}
 $('scrim').addEventListener('click',()=>{if(authenticated)closeSheets();});
 addEventListener('keydown',e=>{if(e.key==='Escape'&&sheetOpen()&&authenticated){e.stopImmediatePropagation();closeSheets();}},true);
 $('setupButton').addEventListener('click',()=>{haptic();openSheet('settingsPanel');});
@@ -172,6 +174,7 @@ $('hapticsSwitch').addEventListener('click',()=>{haptics=!haptics;store.set('gla
 // move, by dragging one onto the other or by tapping both.
 let picked=null,drag=null,suppressClick=false;
 function paintTiles(focusKey){
+  endDrag();   // its tile is about to be replaced
   const spare=Object.keys(BUTTONS).filter(k=>!layout.includes(k));
   const tile=key=>`<button class="tile" data-tile="${key}" aria-pressed="${key===picked}" aria-label="${BUTTONS[key][1]}">${face(key)}</button>`;
   $('slotTiles').innerHTML=layout.map(tile).join('');$('spareTiles').innerHTML=spare.map(tile).join('');
@@ -260,6 +263,9 @@ function zoneAt(x,y){
   return Math.abs(dx)>Math.abs(dy)?(dx>0?'right':'left'):(dy>0?'down':'up');
 }
 function step(dir){lit(dir);sendKey(dir);}   // stays lit while held
+// The page lost the finger (app switch, or a sheet opened over it): its release
+// may never arrive, and must not press anything if it does.
+function cancelTouches(){stopHold();touch=null;endDrag();}
 pad.addEventListener('pointerdown',e=>{
   if(!connected)return;e.preventDefault();stopHold();pad.setPointerCapture?.(e.pointerId);
   const z=zoneAt(e.clientX,e.clientY);
@@ -297,9 +303,10 @@ if(window.ResizeObserver)new ResizeObserver(fitPad).observe(pad.parentElement);
 document.addEventListener('touchmove',e=>{if(!e.target.closest('.sheet'))e.preventDefault();},{passive:false});
 document.addEventListener('gesturestart',e=>e.preventDefault());
 document.addEventListener('dblclick',e=>e.preventDefault(),{passive:false});
-addEventListener('blur',stopHold);addEventListener('pagehide',stopHold);
-document.addEventListener('visibilitychange',()=>{stopHold();if(!document.hidden)poll();});
-addEventListener('keydown',event=>{if(['INPUT','TEXTAREA'].includes(event.target.tagName))return;const key={ArrowUp:'up',ArrowDown:'down',ArrowLeft:'left',ArrowRight:'right',Enter:'ok',Escape:'back',Backspace:'back',' ':'playPause'}[event.key];if(key){event.preventDefault();sendKey(key);}});
+addEventListener('blur',cancelTouches);addEventListener('pagehide',cancelTouches);
+document.addEventListener('visibilitychange',()=>{cancelTouches();if(!document.hidden)poll();});
+// A computer or phone keyboard drives the TV, except in a sheet and on a focused button.
+addEventListener('keydown',event=>{if(sheetOpen()||['INPUT','TEXTAREA'].includes(event.target.tagName)||([' ','Enter'].includes(event.key)&&event.target.closest('button')))return;const key={ArrowUp:'up',ArrowDown:'down',ArrowLeft:'left',ArrowRight:'right',Enter:'ok',Escape:'back',Backspace:'back',' ':'playPause'}[event.key];if(key){event.preventDefault();sendKey(key);}});
 // ── Pairing from the QR code and Home Screen install ──
 // The TV's QR code carries its current code (?pair=123456), so scanning pairs
 // at once. Each pairing gives this phone its own connection and the TV a new

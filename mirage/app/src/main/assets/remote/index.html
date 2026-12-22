@@ -38,7 +38,7 @@
 
 <div id="scrim" class="scrim" hidden></div>
 
-<section id="pairPanel" class="sheet" role="dialog" aria-modal="true" hidden aria-labelledby="pairTitle">
+<section id="pairPanel" class="sheet" tabindex="-1" role="dialog" aria-modal="true" hidden aria-labelledby="pairTitle">
   <h2 id="pairTitle">Pair with your TV</h2>
   <p>On the TV, open Control Center and choose Phone remote. Enter the 6-digit code you see there.</p>
   <form id="pairForm"><label class="sr-only" for="pin">Pairing code</label>
@@ -46,13 +46,13 @@
     <button class="primary">Pair</button></form>
 </section>
 
-<section id="nativePanel" class="sheet" role="dialog" aria-modal="true" hidden aria-labelledby="nativeTitle">
+<section id="nativePanel" class="sheet" tabindex="-1" role="dialog" aria-modal="true" hidden aria-labelledby="nativeTitle">
   <div class="sheet-heading"><h2 id="nativeTitle">Turn on TV controls</h2><button id="closeNative" class="icon-button plate" aria-label="Close" hidden><svg><use href="#close"/></svg></button></div>
   <p id="nativeHint"></p>
   <div class="stack"><button id="reconnect" class="primary" hidden>Reconnect</button><button id="startNative" class="primary">Turn on</button></div>
 </section>
 
-<section id="settingsPanel" class="sheet" role="dialog" aria-modal="true" hidden aria-labelledby="settingsTitle">
+<section id="settingsPanel" class="sheet" tabindex="-1" role="dialog" aria-modal="true" hidden aria-labelledby="settingsTitle">
   <div class="sheet-heading"><h2 id="settingsTitle">Settings</h2><button id="closeSettings" class="icon-button plate" aria-label="Close settings"><svg><use href="#close"/></svg></button></div>
   <div class="list">
     <button id="hapticsSwitch" class="list-row" role="switch" aria-checked="true"><span>Vibrate on tap</span><span class="switch" aria-hidden="true"></span></button>
@@ -62,7 +62,7 @@
   </div>
 </section>
 
-<section id="layoutPanel" class="sheet" role="dialog" aria-modal="true" hidden aria-labelledby="layoutTitle">
+<section id="layoutPanel" class="sheet" tabindex="-1" role="dialog" aria-modal="true" hidden aria-labelledby="layoutTitle">
   <div class="sheet-heading"><h2 id="layoutTitle">Arrange buttons</h2><button id="closeLayout" class="icon-button plate" aria-label="Close"><svg><use href="#close"/></svg></button></div>
   <p>Drag a button onto another to swap them, or tap one, then the other.</p>
   <div id="arrange">
@@ -72,7 +72,7 @@
   <div class="stack"><button id="resetLayout" class="quiet">Reset to default</button></div>
 </section>
 
-<section id="installPanel" class="sheet" role="dialog" aria-modal="true" hidden aria-labelledby="installTitle">
+<section id="installPanel" class="sheet" tabindex="-1" role="dialog" aria-modal="true" hidden aria-labelledby="installTitle">
   <h2 id="installTitle">Add to your Home Screen</h2>
   <p>The remote opens full screen, like an app, and stays paired.</p>
   <ol class="steps">
@@ -83,7 +83,7 @@
   <div class="stack"><button id="shareNow" class="primary"><svg><use href="#share"/></svg>Share</button><button id="installLater" class="quiet">Not now</button></div>
 </section>
 
-<section id="keyboardPanel" class="sheet" role="dialog" aria-modal="true" hidden aria-labelledby="keyboardTitle">
+<section id="keyboardPanel" class="sheet" tabindex="-1" role="dialog" aria-modal="true" hidden aria-labelledby="keyboardTitle">
   <div class="sheet-heading"><h2 id="keyboardTitle">Type on TV</h2><button id="closeKeyboard" class="icon-button plate" aria-label="Close keyboard"><svg><use href="#close"/></svg></button></div>
   <p>Select a search or text box on the TV first.</p>
   <form id="textForm"><label class="sr-only" for="tvText">Text to send to the TV</label><textarea id="tvText" rows="2" maxlength="2048" placeholder="Type or paste" autocomplete="off" autocorrect="on" enterkeyhint="send"></textarea>
