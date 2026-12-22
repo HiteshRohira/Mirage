@@ -31,6 +31,7 @@ const BUTTONS={
   next:['Next','Next','skipNext','solid'],
   captions:['Subtitles','Subtitles','captions'],
   menu:['Menu','Menu','menu'],
+  controlCenter:['Controls','Control Center','controls'],
   power:['Power','Power','power']};
 const DEFAULT_LAYOUT=['rewind','forward','mute','back','home','playPause'];
 // The six keys in reading order, kept on this phone.

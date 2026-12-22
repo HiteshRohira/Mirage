@@ -88,6 +88,19 @@ final class TvRemoteClient implements AutoCloseable {
     /** Holds a key long enough to count as a long press. */
     void longPress(int code)throws IOException{press(code,true);}
 
+    /** Opens Control Center over whatever is on screen, or closes it. Asking the
+     *  shell avoids Android's limits on activities started from the background. */
+    void toggleControlCenter()throws IOException{
+        synchronized(this){
+            if(!connected||adb==null)throw new IOException("Reconnect TV controls first.");
+            String name=new ComponentName(context,ControlCenterActivity.class).flattenToString();
+            String reply;
+            try{AdbShellResponse r=adb.shell("am start -n '"+name+"' -f 0x30000000");check(r);reply=r.getAllOutput();}
+            catch(IOException e){disconnect();throw e;}
+            if(reply.contains("Error"))throw new IOException("Control Center could not be opened.");
+        }
+    }
+
     private void press(int code,boolean hold)throws IOException{
         if(!allowedKey(code))throw new IOException("Unknown button.");
         if(!connected){

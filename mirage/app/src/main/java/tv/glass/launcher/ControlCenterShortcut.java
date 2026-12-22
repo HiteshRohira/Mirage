@@ -39,6 +39,22 @@ final class ControlCenterShortcut {
         return window != null && window.hasWindowFocus();
     }
 
+    private static boolean launcherToggle;
+
+    /** With Mirage's own Home in front, its sheet opens or closes instead of a
+     *  second one over it. The launcher does so as it resumes. */
+    static boolean toggleInLauncher() {
+        if (!hasFocusedLauncher()) return false;
+        launcherToggle = true;
+        return true;
+    }
+
+    static boolean takeLauncherToggle() {
+        boolean wanted = launcherToggle;
+        launcherToggle = false;
+        return wanted;
+    }
+
     static void startCapture(View window) {
         captureWindow = new WeakReference<>(window);
     }

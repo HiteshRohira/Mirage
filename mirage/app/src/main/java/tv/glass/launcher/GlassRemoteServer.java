@@ -34,8 +34,10 @@ final class GlassRemoteServer implements AutoCloseable {
     private volatile boolean closed;
     private volatile String operationError="";
     private ServerSocket server;
+    /** Not an Android key: opens or closes Mirage's Control Center. */
+    static final int CONTROL_CENTER=-1;
     static final Map<String,Integer> KEYS;
-    static{Map<String,Integer> keys=new HashMap<>();keys.put("up",19);keys.put("down",20);keys.put("left",21);keys.put("right",22);keys.put("ok",23);keys.put("back",4);keys.put("home",3);keys.put("playPause",85);keys.put("volumeUp",24);keys.put("volumeDown",25);keys.put("mute",164);keys.put("rewind",89);keys.put("forward",90);keys.put("delete",67);keys.put("enter",66);keys.put("next",87);keys.put("previous",88);keys.put("captions",175);keys.put("menu",82);keys.put("power",26);KEYS=Collections.unmodifiableMap(keys);}
+    static{Map<String,Integer> keys=new HashMap<>();keys.put("up",19);keys.put("down",20);keys.put("left",21);keys.put("right",22);keys.put("ok",23);keys.put("back",4);keys.put("home",3);keys.put("playPause",85);keys.put("volumeUp",24);keys.put("volumeDown",25);keys.put("mute",164);keys.put("rewind",89);keys.put("forward",90);keys.put("delete",67);keys.put("enter",66);keys.put("next",87);keys.put("previous",88);keys.put("captions",175);keys.put("menu",82);keys.put("power",26);keys.put("controlCenter",CONTROL_CENTER);KEYS=Collections.unmodifiableMap(keys);}
     /** @param onLockout runs (on a request thread) when repeated wrong codes close pairing. */
     GlassRemoteServer(Context context,Runnable onLockout)throws Exception{this.context=context.getApplicationContext();this.onLockout=onLockout;GlassRemoteAccess.load(context);tv=new TvRemoteClient(context);}
     /** Current authoritative pairing material, including cross-process revocation.
@@ -153,7 +155,7 @@ final class GlassRemoteServer implements AutoCloseable {
                     boolean hold=data.optBoolean("long")&&(code==23||code==66);
                     // Accepted is not done: the reply goes out at once and the
                     // key follows in order; failures show up in /api/status.
-                    Work keyWork=()->{if(hold)tv.longPress(code);else tv.key(code);};
+                    Work keyWork=()->{if(code==CONTROL_CENTER)tv.toggleControlCenter();else if(hold)tv.longPress(code);else tv.key(code);};
                     if(io.github.jqssun.airplay.diagnostics.PerfTrace.ENABLED)
                         keyWork=measuredKey(keyWork,performanceReceived,code,data.optJSONObject("_perf"));
                     if(!runCommand(keyWork)){reply(out,503,"application/json","{\"error\":\"The TV is busy. Try again shortly.\"}");return;}

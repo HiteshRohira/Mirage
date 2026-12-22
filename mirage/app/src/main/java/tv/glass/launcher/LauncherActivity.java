@@ -492,6 +492,16 @@ public class LauncherActivity extends Activity {
         controlCenter.show(anchor,key,animate);
     }
 
+    private void toggleControlCenter() {
+        if (embeddedSettings && controlCenter != null && controlCenter.isDetailVisible("appearance")) {
+            hideSettingsPanel();
+        } else if (controlCenter != null && controlCenter.isVisible()) {
+            controlCenter.hide();
+        } else {
+            showControlCenter(mapperBtnView, "network");
+        }
+    }
+
     /** Every side sheet sits on the same quiet Home: the shelf dims, and the
      *  toolbar fades out so its icons don't show through the glass. */
     private void setHomeUnderSheet(boolean covered) {
@@ -2574,6 +2584,7 @@ public class LauncherActivity extends Activity {
             showControlCenter(mapperBtnView, "launcher-settings");
             controlCenter.openAppearanceFromLauncherSettings();
         }
+        if (ControlCenterShortcut.takeLauncherToggle() && !anyOverlayLogicallyOpen()) toggleControlCenter();
     }
 
     @Override
@@ -7844,15 +7855,7 @@ public class LauncherActivity extends Activity {
         if (controlCenter != null && controlCenter.isCapturingShortcut()) {
             return controlCenter.dispatchShortcutCapture(event) || super.dispatchKeyEvent(event);
         }
-        if (!anyOverlayLogicallyOpen() && controlCenterShortcut.dispatch(this, event, () -> {
-            if (embeddedSettings && controlCenter != null && controlCenter.isDetailVisible("appearance")) {
-                hideSettingsPanel();
-            } else if (controlCenter != null && controlCenter.isVisible()) {
-                controlCenter.hide();
-            } else {
-                showControlCenter(mapperBtnView, "network");
-            }
-        })) {
+        if (!anyOverlayLogicallyOpen() && controlCenterShortcut.dispatch(this, event, this::toggleControlCenter)) {
             return true;
         }
         FrameLayout fp = folderPickerOverlay;

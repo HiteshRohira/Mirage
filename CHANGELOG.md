@@ -1,5 +1,14 @@
 # Changelog
 
+## [1.3.0] — Unreleased
+
+- Phone remote redesigned: a cleaner direction pad and volume rocker, labelled buttons, and clear 10-second skips. Settings → Arrange buttons swaps any of the six keys and adds Previous, Next, Subtitles, Menu, Control Center and Power.
+- The phone remote can open Control Center over any app.
+- Calmer glass, with one set of spacing, corners and type sizes across Home, menus and every side sheet.
+- Choose which remote button opens Control Center, and whether to tap or hold it: Launcher settings → Settings trigger.
+- AirPlay recovers from sessions that stayed black, silent or stuck.
+- Bluetooth shows connecting and failed states correctly.
+
 ## [1.2.0] — 2026-11-06
 
 - Mirage now stores its local debugging key under its own name. After updating, approve the debugging prompt on your TV once to keep using the phone remote.

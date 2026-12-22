@@ -210,7 +210,10 @@
 
         </activity>
 
-        <activity android:name=".ControlCenterActivity" android:exported="false"
+        <!-- The phone remote opens this through the TV's own ADB shell, which holds
+             DUMP; ordinary apps cannot be granted it. -->
+        <activity android:name=".ControlCenterActivity" android:exported="true"
+            android:permission="android.permission.DUMP"
             android:theme="@style/Theme.GlassControls" android:excludeFromRecents="true"
             android:taskAffinity="${applicationId}.controls" android:launchMode="singleTask" />
         <!-- Share the live binding and focused capture window with both Control Center hosts. -->

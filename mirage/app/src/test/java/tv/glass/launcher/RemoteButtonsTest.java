@@ -22,9 +22,9 @@ public class RemoteButtonsTest {
         while (m.find()) {
             Integer code = GlassRemoteServer.KEYS.get(m.group(1));
             assertNotNull("the server knows " + m.group(1), code);
-            assertTrue("the injector allows " + m.group(1), KeyInjector.allowedKey(code));
+            assertTrue("the injector allows " + m.group(1), code == GlassRemoteServer.CONTROL_CENTER || KeyInjector.allowedKey(code));
             count++;
         }
-        assertEquals(11, count);
+        assertEquals(12, count);
     }
 }

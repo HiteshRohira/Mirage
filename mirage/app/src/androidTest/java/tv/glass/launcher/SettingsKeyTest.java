@@ -274,6 +274,25 @@ public class SettingsKeyTest {
             shell(automation,enabled==null?"settings delete secure accessibility_enabled":"settings put secure accessibility_enabled "+enabled);
         }
     }
+    /** What the phone remote's Controls button runs on the TV. */
+    @Test public void phoneRemoteCommand_togglesTheLaunchersOwnSheet()throws Exception {
+        android.app.Instrumentation inst=getInstrumentation();
+        String name=new android.content.ComponentName(inst.getTargetContext(),ControlCenterActivity.class).flattenToString();
+        try(ActivityScenario<LauncherActivity> home=ActivityScenario.launch(LauncherActivity.class)) {
+            awaitSheet(home,null,false);
+            for(boolean open:new boolean[]{true,false}) awaitSheet(home,"am start -n "+name+" -f 0x30000000",open);
+        }
+    }
+    private static void awaitSheet(ActivityScenario<LauncherActivity> home,String command,boolean open)throws Exception {
+        if(command!=null)assertFalse(shell(getInstrumentation().getUiAutomation(),command).contains("Error"));
+        boolean[] ready={false};
+        long deadline=SystemClock.uptimeMillis()+8000;
+        while(!ready[0]&&SystemClock.uptimeMillis()<deadline) {
+            SystemClock.sleep(200);
+            home.onActivity(a->{ControlCenterPanel p=panel(a.getWindow().getDecorView());ready[0]=a.hasWindowFocus()&&p!=null&&p.isVisible()==open;});
+        }
+        assertTrue("sheet open: "+open,ready[0]);
+    }
     private static String shell(android.app.UiAutomation automation,String command)throws Exception {
         try(android.os.ParcelFileDescriptor fd=automation.executeShellCommand(command);java.io.FileInputStream stream=new java.io.FileInputStream(fd.getFileDescriptor())) { java.io.ByteArrayOutputStream output=new java.io.ByteArrayOutputStream();byte[] buffer=new byte[4096];int count;while((count=stream.read(buffer))!=-1)output.write(buffer,0,count);return output.toString("UTF-8"); }
     }

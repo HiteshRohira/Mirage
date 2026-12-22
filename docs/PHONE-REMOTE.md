@@ -16,6 +16,12 @@ The remote supports directions, OK/long-press, Home, Back, playback, volume and
 Unicode text entry through an Android input method. Custom app editors may not
 accept that text. Mirage journals and restores the previous keyboard.
 
+Settings → Arrange buttons changes the six keys beside the volume rocker: drag one
+onto another, or tap both. Previous, Next, Subtitles, Menu, Control Center and
+Power are available there too. The layout is kept on that phone. Each app decides
+how far Rewind and Forward skip, usually 10 seconds, and may ignore Subtitles or
+Menu. Control Center opens over the current app; press it again to close it.
+
 The bounded HTTP server and bundled web assets run alongside the integrated
 AirPlay receiver. Requests are authenticated and rate-limited; commands use an
 ordered queue. The bridge maintains a local ADB connection and starts a persistent
