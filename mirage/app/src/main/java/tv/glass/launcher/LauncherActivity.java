@@ -83,6 +83,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 public class LauncherActivity extends Activity {
+    static final String EXTRA_OPEN_APPEARANCE = "tv.glass.launcher.extra.OPEN_APPEARANCE";
     private WindowPerformanceProbe performanceProbe;
     private final android.graphics.Rect performanceBounds =
             io.github.jqssun.airplay.diagnostics.PerfTrace.ENABLED ? new android.graphics.Rect() : null;
@@ -349,6 +350,7 @@ public class LauncherActivity extends Activity {
     private boolean ambientBackgroundEnabled = true;
     private View toolbarCapsule;
     private ControlCenterPanel controlCenter;
+    private final ControlCenterShortcut.Matcher controlCenterShortcut = new ControlCenterShortcut.Matcher();
     private boolean resumeControlsAfterBluetooth;
     private String controlsBluetoothKey = "bluetooth";
     private boolean openBluetoothPairing;
@@ -435,6 +437,11 @@ public class LauncherActivity extends Activity {
                 public void bluetooth() {controlsBluetoothKey="bluetooth";resumeControlsAfterBluetooth=true;sheetHandoff=true;controlCenter.hide(false);onBtPillPressed();}
                 public void settings() {controlCenter.hide();openSystemSettings();}
                 public View appearance() {return embeddedAppearance();}
+                public boolean backFromAppearance() {
+                    if (!embeddedSettings) return false;
+                    LauncherActivity.this.onBackPressed();
+                    return true;
+                }
                 public View remote() {return GlassRemotePanel.create(LauncherActivity.this);}
                 public void shown(boolean visible) {
                     restoreToolbarHomeSelection();
@@ -2392,6 +2399,11 @@ public class LauncherActivity extends Activity {
      *  doesn't silently drop the user's last-focused position. */
     private int pendingScrollIdx = -1;
 
+    @Override protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+    }
+
     @Override
     protected void onResume() {
         super.onResume();
@@ -2529,6 +2541,11 @@ public class LauncherActivity extends Activity {
                 rvto.removeOnGlobalFocusChangeListener(globalFocusListener);
                 rvto.addOnGlobalFocusChangeListener(globalFocusListener);
             }
+        }
+        if (getIntent().getBooleanExtra(EXTRA_OPEN_APPEARANCE, false)) {
+            getIntent().removeExtra(EXTRA_OPEN_APPEARANCE);
+            showControlCenter(mapperBtnView, "launcher-settings");
+            controlCenter.openAppearanceFromLauncherSettings();
         }
     }
 
@@ -2763,7 +2780,13 @@ public class LauncherActivity extends Activity {
             if (bannerCache != null) bannerCache.trimToSize(bannerCache.maxSize() / 2); }
     }
 
-    @Override public void onWindowFocusChanged(boolean h) { super.onWindowFocusChanged(h); if (h) hideSystemUI(); }
+    @Override public void onWindowFocusChanged(boolean hasFocus) {
+        super.onWindowFocusChanged(hasFocus);
+        if (hasFocus) {
+            ControlCenterShortcut.setLauncherWindow(getWindow().getDecorView());
+            hideSystemUI();
+        }
+    }
 
     @Override
     public boolean dispatchTouchEvent(MotionEvent ev) {
@@ -8019,7 +8042,7 @@ public class LauncherActivity extends Activity {
         }
     }
 
-    /** Activity-level key dispatch. Two responsibilities:
+    /** Activity-level key dispatch. After the Control Center shortcut:
      *    1. While the keymap overlay is visible, swallow every key into
      *       the overlay's own d-pad navigator. Stops mapped shortcuts
      *       from firing while the user is configuring them, and stops
@@ -8044,6 +8067,20 @@ public class LauncherActivity extends Activity {
         }
         // Any key press resets the idle timer (user is active).
         if (event.getAction() == KeyEvent.ACTION_DOWN) scheduleIdleHide();
+        if (controlCenter != null && controlCenter.isCapturingShortcut()) {
+            return controlCenter.dispatchShortcutCapture(event) || super.dispatchKeyEvent(event);
+        }
+        if (!anyOverlayLogicallyOpen() && controlCenterShortcut.dispatch(this, event, () -> {
+            if (embeddedSettings && controlCenter != null && controlCenter.isDetailVisible("appearance")) {
+                hideSettingsPanel();
+            } else if (controlCenter != null && controlCenter.isVisible()) {
+                controlCenter.hide();
+            } else {
+                showControlCenter(mapperBtnView, "network");
+            }
+        })) {
+            return true;
+        }
         FrameLayout fp = folderPickerOverlay;
         if (fp != null && fp.getVisibility() == View.VISIBLE) {
             if (event.getAction() == KeyEvent.ACTION_DOWN) {
@@ -8439,7 +8476,7 @@ public class LauncherActivity extends Activity {
 
     private void showSettingsPanel() {
         if (destroyed) return;
-        showControlCenter(mapperBtnView,"appearance");
+        showControlCenter(mapperBtnView,"launcher-settings");
         controlCenter.openAppearance();
     }
 
@@ -11997,7 +12034,8 @@ public class LauncherActivity extends Activity {
      *  the old Home-only fade is invisible and idle mode appears broken. */
     private void beginIdleHide(int generation) {
         if (generation != idleHideGeneration || destroyed || uiPaused
-                || idleHideSec <= 0 || anyOverlayLogicallyOpen()) {
+                || idleHideSec <= 0 || anyOverlayLogicallyOpen()
+                || (controlCenter != null && controlCenter.isVisible())) {
             return;
         }
         AppDrawer d = drawer;
@@ -12008,7 +12046,8 @@ public class LauncherActivity extends Activity {
             }
             closeDrawer(() -> {
                 if (generation == idleHideGeneration && !destroyed && !uiPaused
-                        && idleHideSec > 0 && !anyOverlayLogicallyOpen()) {
+                        && idleHideSec > 0 && !anyOverlayLogicallyOpen()
+                        && (controlCenter == null || !controlCenter.isVisible())) {
                     applyIdleHide(true);
                 }
             });

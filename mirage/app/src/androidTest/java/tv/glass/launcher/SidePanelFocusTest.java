@@ -186,7 +186,7 @@ public class SidePanelFocusTest {
                 assertFocusWithin(a, detail);
                 press(a, KeyEvent.KEYCODE_BACK);
             });
-            awaitControls(scenario, "appearance");
+            awaitControls(scenario, "launcher-settings");
         }
     }
 
@@ -198,6 +198,11 @@ public class SidePanelFocusTest {
                 press(a, KeyEvent.KEYCODE_DPAD_DOWN);
                 press(a, KeyEvent.KEYCODE_DPAD_DOWN);
                 press(a, KeyEvent.KEYCODE_DPAD_RIGHT);
+                assertEquals("launcher-settings", a.getCurrentFocus().getTag());
+                press(a, KeyEvent.KEYCODE_BUTTON_A);
+            });
+            awaitDetail(scenario, "launcher-settings");
+            scenario.onActivity(a -> {
                 assertEquals("appearance", a.getCurrentFocus().getTag());
                 press(a, KeyEvent.KEYCODE_BUTTON_A);
             });
@@ -211,7 +216,12 @@ public class SidePanelFocusTest {
                 // as a physical/phone KEYCODE_BACK, without discarding it.
                 a.onBackPressed();
             });
-            awaitControls(scenario, "appearance");
+            awaitDetail(scenario, "launcher-settings");
+            scenario.onActivity(a -> {
+                assertEquals("appearance", a.getCurrentFocus().getTag());
+                press(a, KeyEvent.KEYCODE_BACK);
+            });
+            awaitControls(scenario, "launcher-settings");
             scenario.onActivity(a -> {
                 press(a, KeyEvent.KEYCODE_BACK);
                 assertFalse(controls(a).isVisible());
@@ -231,7 +241,7 @@ public class SidePanelFocusTest {
                     assertTrue("navigator stays attached until entrance completes",
                             (Boolean) field(a, "embeddedSettings"));
                 });
-                awaitControls(scenario, "appearance");
+                awaitControls(scenario, "launcher-settings");
                 scenario.onActivity(a -> {
                     assertFalse((Boolean) field(a, "embeddedSettings"));
                     controls(a).openAirPlay();

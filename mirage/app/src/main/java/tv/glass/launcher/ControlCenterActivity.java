@@ -21,6 +21,7 @@ public final class ControlCenterActivity extends Activity {
     private ControlCenterPanel controls;
     private BluetoothPanel bluetooth;
     private boolean swapping;
+    private final ControlCenterShortcut.Matcher shortcut = new ControlCenterShortcut.Matcher();
     private final android.os.Handler handler = new android.os.Handler(android.os.Looper.getMainLooper());
     private final Runnable refresh = new Runnable() {
         public void run() { if (controls != null) controls.refresh(); handler.postDelayed(this, 2000); }
@@ -46,14 +47,19 @@ public final class ControlCenterActivity extends Activity {
             public void network() { open(Settings.ACTION_WIFI_SETTINGS); }
             public void inputs() { open("android.settings.TV_INPUT_SETTINGS"); }
             public void settings() { open(Settings.ACTION_SETTINGS); }
-            public boolean usesPictureTile() { return true; }
+            public boolean hasPictureControl() { return true; }
             public void picture() { open(Settings.ACTION_DISPLAY_SETTINGS); }
             public void bluetooth() { showBluetooth(); }
             public void setAirEnabled(boolean on) { AirPlayMonitorService.setEnabled(ControlCenterActivity.this,on); }
             public void setAirDebug(boolean on) { AirPlayMonitorService.setDebug(ControlCenterActivity.this,on); }
             public void restartAir() { AirPlayMonitorService.start(ControlCenterActivity.this,AirPlayMonitorService.ACTION_RESTART); }
             public void showAirPlayer() { startActivity(new Intent(ControlCenterActivity.this,tv.glass.airplay.AirPlayPlayerActivity.class)); finish(); }
-            public View appearance() { return new View(ControlCenterActivity.this); }
+            public View appearance() { return null; }
+            public void openLauncherAppearance() {
+                startActivity(new Intent(ControlCenterActivity.this, LauncherActivity.class)
+                        .putExtra(LauncherActivity.EXTRA_OPEN_APPEARANCE, true));
+                finish();
+            }
             public View remote() { return GlassRemotePanel.create(ControlCenterActivity.this); }
             public void shown(boolean visible) { if (!visible && !swapping) finish(); }
         });
@@ -96,6 +102,10 @@ public final class ControlCenterActivity extends Activity {
         }
     }
     @Override public boolean dispatchKeyEvent(KeyEvent event) {
+        if (controls.isCapturingShortcut()) {
+            return controls.dispatchShortcutCapture(event) || super.dispatchKeyEvent(event);
+        }
+        if (shortcut.dispatch(this, event, this::finish)) return true;
         int code=event.getKeyCode();
         if(deviceKey(code)) return super.dispatchKeyEvent(event);
         if(controls.dispatchAppearanceWidgetKey(event))return true;
@@ -104,6 +114,11 @@ public final class ControlCenterActivity extends Activity {
             else controls.key(code);
         }
         return true;
+    }
+    @Override public void onBackPressed() {
+        if (bluetooth != null && bluetooth.isVisible()) bluetooth.handleKeyDown(KeyEvent.KEYCODE_BACK);
+        else if (controls.isVisible()) controls.key(KeyEvent.KEYCODE_BACK);
+        else super.onBackPressed();
     }
     @Override protected void onNewIntent(Intent intent) { super.onNewIntent(intent); finish(); }
     @Override protected void onResume() { super.onResume(); handler.post(refresh); }

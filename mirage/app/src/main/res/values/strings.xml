@@ -200,5 +200,23 @@
     <string name="toast_slideshow_no_folders">No image folders found</string>
     <string name="folder_picker_title">Choose a slideshow folder</string>
     <string name="settings_row_ambient_background">App-colour ambient background</string>
-    <string name="settings_key_description">Open Mirage Control Center over your current app using the remote Settings button. Only Settings key presses are handled; screen content is not read.</string>
+    <string name="settings_key_description">Open Mirage Control Center over your current app using the Settings trigger chosen in Mirage. Screen content is never read.</string>
+    <string name="panel_launcher_settings">Launcher settings</string>
+    <string name="panel_launcher_settings_subtitle">Appearance &amp; trigger</string>
+    <string name="panel_shortcut_title">Settings trigger</string>
+    <string name="panel_shortcut_saved">Settings trigger saved.</string>
+    <string name="panel_shortcut_restored">Default settings trigger restored.</string>
+    <string name="panel_shortcut_tap">Tap</string>
+    <string name="panel_shortcut_tap_description">Open Control Center with a quick press</string>
+    <string name="panel_shortcut_hold">Hold</string>
+    <string name="panel_shortcut_hold_description">Open Control Center with a long press</string>
+    <string name="panel_shortcut_reset">Restore default</string>
+    <string name="panel_shortcut_hint">Choose how to open Control Center, then press a spare remote button. Android may reserve buttons such as Home.</string>
+    <string name="panel_shortcut_capture_tap">Press and release the button to use for Tap. Press Back to cancel.</string>
+    <string name="panel_shortcut_capture_hold">Press and release the button to use for Hold. Press Back to cancel.</string>
+    <string name="panel_shortcut_release">Release the button to save the Settings trigger.</string>
+    <string name="panel_shortcut_reserved">Choose a different button. Navigation and device controls are reserved.</string>
+    <string name="panel_shortcut_home_only">The Settings trigger works in Mirage. Enable Mirage Settings button in Accessibility to use it over other apps.</string>
+    <string name="panel_shortcut_accessibility">Accessibility settings</string>
+    <string name="panel_shortcut_accessibility_unavailable">Accessibility settings are unavailable on this TV.</string>
 </resources>

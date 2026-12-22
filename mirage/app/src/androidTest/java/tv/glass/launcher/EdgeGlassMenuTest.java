@@ -114,9 +114,14 @@ public class EdgeGlassMenuTest {
         try (ActivityScenario<LauncherActivity> scenario = launchSettledLauncher()) {
             scenario.onActivity(a -> assertTrue(((View) field(a, "mapperBtnView")).performClick()));
             View overlay = awaitVisibleViewField(scenario, "controlCenter");
+            scenario.onActivity(a -> assertTrue(overlay.findViewWithTag("launcher-settings").performClick()));
+            awaitValue(scenario, "settled Launcher settings", a -> {
+                ControlCenterPanel panel = (ControlCenterPanel) overlay;
+                return panel.isDetailVisible("launcher-settings") && !panel.isTransitioning() ? panel : null;
+            });
             scenario.onActivity(a -> {
                 View appearance = overlay.findViewWithTag("appearance");
-                assertNotNull("Appearance tile is reachable from Control Center", appearance);
+                assertNotNull("Appearance is reachable from Launcher settings", appearance);
                 assertTrue(appearance.performClick());
             });
             awaitValue(scenario, "settled embedded Appearance", a -> {
@@ -141,12 +146,17 @@ public class EdgeGlassMenuTest {
                 }
                 press(a, KeyEvent.KEYCODE_BACK);
             });
-            awaitValue(scenario, "Appearance tile restored after Back", a -> {
+            awaitValue(scenario, "Appearance row restored after Back", a -> {
                 ControlCenterPanel panel = (ControlCenterPanel) overlay;
                 View focused = a.getCurrentFocus();
                 return panel.isVisible() && !panel.isTransitioning()
                         && !panel.isDetailVisible("appearance") && focused != null
                         && "appearance".equals(focused.getTag()) ? focused : null;
+            });
+            scenario.onActivity(a -> press(a, KeyEvent.KEYCODE_BACK));
+            awaitValue(scenario, "Launcher settings tile restored after Back", a -> {
+                View focused = a.getCurrentFocus();
+                return focused != null && "launcher-settings".equals(focused.getTag()) ? focused : null;
             });
             scenario.onActivity(a -> {
                 press(a, KeyEvent.KEYCODE_BACK);

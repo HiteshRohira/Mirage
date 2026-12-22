@@ -30,7 +30,7 @@ Mirage replaces the stock Google TV home with a calm, glass-styled launcher: a c
 ## Features
 
 - **Home and All apps.** One favourites row on Home, with large 16:9 app banners. Press Down for a full-screen grid of every app. Hold OK on an app to move, hide or inspect it.
-- **Control Center.** A glass side sheet with live tiles for Wi‑Fi, Bluetooth, AirPlay, Phone remote, Inputs and Appearance, plus a shortcut to Android settings.
+- **Control Center.** A glass side sheet with live tiles for Wi‑Fi, Bluetooth, AirPlay, Phone remote, Inputs and Appearance, plus a shortcut to Android settings. Open **Launcher settings → Settings trigger** in the panel to choose Tap or Hold and then assign a remote button, or restore the default Settings button.
 - **Bluetooth.** Paired devices sit one click from Home, and you can connect or disconnect audio devices in the same sheet. On Android 12 and newer you can pair new devices there too.
 - **Built-in AirPlay.** iPhone, iPad and Mac can mirror the screen and stream music to the TV, and apps such as Photos and YouTube can hand video off to it. There's no separate app to install or keep alive. Video handoff depends on the sender: Safari support is still being tested, and QuickTime local-file casting isn't supported.
 - **Phone remote.** The TV serves its own remote web app on your home network, with a direction pad, playback, volume and keyboard text entry. Nothing is hosted in the cloud. See [setup](docs/PHONE-REMOTE.md).

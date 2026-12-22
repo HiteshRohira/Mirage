@@ -23,7 +23,7 @@ public class ReleaseUiSmokeTest {
         try (ActivityScenario<LauncherActivity> scenario = ActivityScenario.launch(LauncherActivity.class)) {
             await(scenario, a -> a.hasWindowFocus() && a.getWindow().getDecorView().getWidth()
                     > a.getWindow().getDecorView().getHeight());
-            for (String page : new String[]{"airplay", "remote", "appearance"}) {
+            for (String page : new String[]{"airplay", "remote", "launcher-settings"}) {
                 scenario.onActivity(a -> {
                     View root = a.getWindow().getDecorView();
                     View anchor = described(root, false);

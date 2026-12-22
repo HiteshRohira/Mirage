@@ -1,8 +1,10 @@
 package tv.glass.launcher;
 
 import android.content.Context;
+import android.content.Intent;
 import android.content.res.ColorStateList;
 import android.graphics.drawable.GradientDrawable;
+import android.provider.Settings;
 import android.text.TextUtils;
 import android.view.FocusFinder;
 import android.view.Gravity;
@@ -10,17 +12,19 @@ import android.view.KeyEvent;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.animation.DecelerateInterpolator;
+import android.view.accessibility.AccessibilityManager;
 import android.widget.FrameLayout;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
+import android.widget.Toast;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 
 /** Control Center: a full-height glass sheet on the right edge. The main page
- *  is a grid of large status tiles; AirPlay, Phone remote and Appearance slide
+ *  is a grid of large status tiles; AirPlay, Phone remote and Launcher settings slide
  *  in as pages of the same sheet. Bluetooth uses {@link BluetoothPanel}, which
  *  draws the identical sheet so moving between them reads as one surface. */
 final class ControlCenterPanel extends FrameLayout {
@@ -29,10 +33,12 @@ final class ControlCenterPanel extends FrameLayout {
         AirPlayMonitorService.Snapshot air(); boolean airLegacyInstalled();
         String bluetoothSummary(); String remoteSummary();
         void network(); void inputs(); void bluetooth(); void settings();
-        default boolean usesPictureTile(){return false;}
+        default boolean hasPictureControl(){return false;}
         default void picture(){}
         void setAirEnabled(boolean on); void restartAir(); void showAirPlayer(); void setAirDebug(boolean on);
         View appearance(); View remote(); void shown(boolean visible);
+        default void openLauncherAppearance() {}
+        default boolean backFromAppearance() { return false; }
     }
     static final int SHEET_W = 440;
     private static final int PAD = 26;
@@ -48,6 +54,11 @@ final class ControlCenterPanel extends FrameLayout {
     private TextView deviceLabel;
     private android.animation.ValueAnimator scrimMotion;
     private String focusKey="network", detailKey;
+    private static final String LAUNCHER_SETTINGS = "launcher-settings";
+    private String settingsChild;
+    private TextView shortcutPrompt;
+    private boolean capturingShortcut, captureForHold;
+    private ControlCenterShortcut.Press capturePress;
     private boolean sliding;
     private Runnable pendingBack;
     /** Last AirPlay headline spoken to a screen reader. */
@@ -103,6 +114,7 @@ final class ControlCenterPanel extends FrameLayout {
     void hide(){ hide(true); }
     void hide(boolean restoreReturnFocus){
         if(!isVisible())return;
+        stopShortcutCapture();
         cancelMotion();if(systemPages!=null)systemPages.cancel();setVisibility(GONE);host.shown(false);
         if(restoreReturnFocus && returnFocus!=null && returnFocus.isShown())returnFocus.requestFocus();
     }
@@ -136,7 +148,128 @@ final class ControlCenterPanel extends FrameLayout {
         for(View v:actions)if(focusKey.equals(v.getTag())){v.requestFocus();return;}
         if(!actions.isEmpty())actions.get(0).requestFocus();
     }
-    void openAppearance(){openDetail("appearance","Appearance",host.appearance());}
+    void openAppearance(){
+        if (sliding || (detailKey != null && !LAUNCHER_SETTINGS.equals(detailKey))) return;
+        View appearance = host.appearance();
+        if (appearance == null) host.openLauncherAppearance();
+        else openDetail("appearance", "Appearance", appearance);
+    }
+    void openAppearanceFromLauncherSettings() {
+        openAppearance();
+        if ("appearance".equals(detailKey)) settingsChild = "appearance";
+    }
+    private void openLauncherSettings() { openLauncherSettings(null); }
+    private void openLauncherSettings(String selected) {
+        Context context = getContext();
+        LinearLayout page = new LinearLayout(context);
+        page.setOrientation(LinearLayout.VERTICAL);
+        addSettingsRow(page, row("appearance", "Appearance", "Layout & wallpaper",
+                R.drawable.ic_feather_sliders, this::openAppearance, true, false));
+        addSettingsRow(page, row("shortcut", context.getString(R.string.panel_shortcut_title),
+                null, R.drawable.ic_btp_remote, this::openShortcut, true, false));
+        openDetail(LAUNCHER_SETTINGS, context.getString(R.string.panel_launcher_settings), page);
+        if (selected != null) page.findViewWithTag(selected).requestFocus();
+    }
+    private void openShortcut() {
+        if (sliding || !LAUNCHER_SETTINGS.equals(detailKey)) return;
+        Context context = getContext();
+        LinearLayout page = new LinearLayout(context);
+        page.setOrientation(LinearLayout.VERTICAL);
+        shortcutPrompt = text(context.getString(R.string.panel_shortcut_hint), 13, true);
+        shortcutPrompt.setAccessibilityLiveRegion(ACCESSIBILITY_LIVE_REGION_POLITE);
+        addSettingsRow(page, shortcutPrompt);
+        addSettingsRow(page, row("shortcut-tap", context.getString(R.string.panel_shortcut_tap),
+                context.getString(R.string.panel_shortcut_tap_description), R.drawable.ic_btp_remote,
+                () -> startShortcutCapture(false), true, false));
+        addSettingsRow(page, row("shortcut-hold", context.getString(R.string.panel_shortcut_hold),
+                context.getString(R.string.panel_shortcut_hold_description), R.drawable.ic_btp_remote,
+                () -> startShortcutCapture(true), true, false));
+        addSettingsRow(page, row("shortcut-reset", context.getString(R.string.panel_shortcut_reset),
+                null, R.drawable.ic_feather_refresh, () -> {
+                    stopShortcutCapture();
+                    ControlCenterShortcut.reset(context);
+                    shortcutPrompt.setText(R.string.panel_shortcut_restored);
+                }, false, false));
+
+        AccessibilityManager manager = context.getSystemService(AccessibilityManager.class);
+        boolean serviceEnabled = manager != null && manager.getEnabledAccessibilityServiceList(-1)
+                .stream().anyMatch(info -> info.getResolveInfo().serviceInfo.name
+                        .equals(SettingsKeyService.class.getName()));
+        if (!serviceEnabled) {
+            addSettingsRow(page, text(context.getString(R.string.panel_shortcut_home_only), 13, true));
+            addSettingsRow(page, row("shortcut-accessibility",
+                    context.getString(R.string.panel_shortcut_accessibility), null,
+                    R.drawable.ic_feather_settings, this::openShortcutAccessibility, true, false));
+        }
+        openDetail("shortcut", context.getString(R.string.panel_shortcut_title), page);
+    }
+    private void addSettingsRow(LinearLayout page, View view) {
+        LinearLayout.LayoutParams layout = new LinearLayout.LayoutParams(-1, -2);
+        layout.topMargin = px(12);
+        if (view.isClickable()) view.setMinimumHeight(px(52));
+        page.addView(view, layout);
+    }
+    private void openShortcutAccessibility() {
+        try {
+            getContext().startActivity(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS));
+            hide();
+        } catch (android.content.ActivityNotFoundException e) {
+            Toast.makeText(getContext(), R.string.panel_shortcut_accessibility_unavailable,
+                    Toast.LENGTH_SHORT).show();
+        }
+    }
+    private void startShortcutCapture(boolean hold) {
+        capturingShortcut = true;
+        captureForHold = hold;
+        capturePress = null;
+        showShortcutCapturePrompt();
+        ControlCenterShortcut.startCapture(this);
+    }
+    private void showShortcutCapturePrompt() {
+        shortcutPrompt.setText(captureForHold
+                ? R.string.panel_shortcut_capture_hold : R.string.panel_shortcut_capture_tap);
+    }
+    private void stopShortcutCapture() {
+        if (!capturingShortcut) return;
+        capturingShortcut = false;
+        capturePress = null;
+        shortcutPrompt.setText(R.string.panel_shortcut_hint);
+        ControlCenterShortcut.stopCapture(this);
+    }
+    boolean isCapturingShortcut() {
+        return capturingShortcut && isVisible();
+    }
+    boolean dispatchShortcutCapture(KeyEvent event) {
+        if (!isCapturingShortcut() || ControlCenterShortcut.isDeviceKey(event.getKeyCode())) {
+            return false;
+        }
+        int code = event.getKeyCode();
+        if (code == KeyEvent.KEYCODE_BACK || code == KeyEvent.KEYCODE_ESCAPE) {
+            if (event.getAction() == KeyEvent.ACTION_UP && !event.isCanceled()) stopShortcutCapture();
+            return true;
+        }
+        if (event.getAction() == KeyEvent.ACTION_DOWN) {
+            if (event.getRepeatCount() == 0 && !event.isCanceled()) {
+                if (ControlCenterShortcut.canAssign(code)) {
+                    capturePress = new ControlCenterShortcut.Press(event);
+                    shortcutPrompt.setText(R.string.panel_shortcut_release);
+                } else {
+                    shortcutPrompt.setText(R.string.panel_shortcut_reserved);
+                }
+            }
+        } else if (event.getAction() == KeyEvent.ACTION_UP
+                && capturePress != null && capturePress.matches(event)) {
+            if (event.isCanceled()) {
+                capturePress = null;
+                showShortcutCapturePrompt();
+            } else {
+                ControlCenterShortcut.save(getContext(), code, captureForHold);
+                stopShortcutCapture();
+                shortcutPrompt.setText(R.string.panel_shortcut_saved);
+            }
+        }
+        return true;
+    }
     void openAirPlay(){
         LinearLayout page=new LinearLayout(getContext());page.setOrientation(LinearLayout.VERTICAL);
         openDetail("airplay","AirPlay",page);fillAirPlay();
@@ -222,13 +355,28 @@ final class ControlCenterPanel extends FrameLayout {
     void openNetwork(){if(systemPages!=null)openDetail("network","Wi-Fi",systemPages.wifi(host::network));else host.network();}
     void openInputs(){if(systemPages!=null)openDetail("input","Inputs",systemPages.inputs(host::inputs,this::hide));else host.inputs();}
     void openPicture(){host.picture();}
-    @Override protected void onDetachedFromWindow(){if(systemPages!=null)systemPages.close();super.onDetachedFromWindow();}
+    @Override public void onWindowFocusChanged(boolean hasWindowFocus) {
+        super.onWindowFocusChanged(hasWindowFocus);
+        if (!hasWindowFocus) stopShortcutCapture();
+    }
+    @Override protected void onDetachedFromWindow(){stopShortcutCapture();if(systemPages!=null)systemPages.close();super.onDetachedFromWindow();}
     private void openDetail(String key,String title,View content){
-        if(sliding || detailKey!=null)return;
-        detailKey=key;focusKey=key;
+        if (sliding) return;
+        boolean enteringSettingsChild = LAUNCHER_SETTINGS.equals(detailKey);
+        boolean returningToSettings = LAUNCHER_SETTINGS.equals(key) && settingsChild != null;
+        if (detailKey != null && !enteringSettingsChild && !returningToSettings) return;
+        boolean replacingDetail = detail != null;
+        if (replacingDetail) card.removeView(detail);
+        if (enteringSettingsChild) settingsChild = key;
+        if (returningToSettings) settingsChild = null;
+        detailKey = key;
+        focusKey = replacingDetail || "appearance".equals(key) ? LAUNCHER_SETTINGS : key;
         detail=new LinearLayout(getContext());detail.setOrientation(LinearLayout.VERTICAL);
         detail.setPadding(px(PAD),px(PAD),px(PAD),px(PAD));
         View back=backRow(title);
+        if ("appearance".equals(key)) back.setOnClickListener(v -> {
+            if (!host.backFromAppearance()) backToControls();
+        });
         detail.addView(back,new LinearLayout.LayoutParams(-1,px(48)));
         ScrollView scroll=new ScrollView(getContext());scroll.setFillViewport(false);scroll.setClipToPadding(false);scroll.setVerticalScrollBarEnabled(false);
         if(content.getParent() instanceof ViewGroup)((ViewGroup)content.getParent()).removeView(content);
@@ -236,14 +384,19 @@ final class ControlCenterPanel extends FrameLayout {
         LinearLayout.LayoutParams sp=new LinearLayout.LayoutParams(-1,0,1);sp.topMargin=px(18);detail.addView(scroll,sp);
         if("appearance".equals(key)){content.setFocusable(true);content.setFocusableInTouchMode(true);}
         card.addView(detail,new FrameLayout.LayoutParams(-1,-1));
-        int distance=px(SHEET_W);detail.setTranslationX(distance);sliding=true;
         controls.setDescendantFocusability(ViewGroup.FOCUS_BLOCK_DESCENDANTS);
+        if (replacingDetail) {
+            focusDetail(key, content, back);
+            return;
+        }
+        int distance=px(SHEET_W);detail.setTranslationX(distance);sliding=true;
         controls.animate().translationX(-distance).alpha(0).setDuration(260).setInterpolator(new DecelerateInterpolator()).start();
         detail.animate().translationX(0).setDuration(260).setInterpolator(new DecelerateInterpolator())
-            .withEndAction(()->finishTransition(()->{
-                if("appearance".equals(key))content.requestFocus();
-                else{View first=firstFocusable(content);if(first!=null)first.requestFocus();else back.requestFocus();}
-            })).start();
+            .withEndAction(()->finishTransition(()->focusDetail(key, content, back))).start();
+    }
+    private void focusDetail(String key, View content, View back) {
+        View first = "appearance".equals(key) ? content : firstFocusable(content);
+        (first != null ? first : back).requestFocus();
     }
     private static View firstFocusable(View v){
         if(v.isFocusable() && v.getVisibility()==VISIBLE && !(v instanceof ViewGroup && ((ViewGroup)v).getChildCount()>0 && !v.isClickable()))return v;
@@ -252,11 +405,13 @@ final class ControlCenterPanel extends FrameLayout {
     }
     void backToControls(){
         if(detailKey==null || sliding)return;
+        if(capturingShortcut){stopShortcutCapture();return;}
+        if (settingsChild != null) { openLauncherSettings(settingsChild); return; }
         if(systemPages!=null)systemPages.cancel();
         sliding=true;final LinearLayout old=detail;
         controls.animate().translationX(0).alpha(1).setDuration(260).setInterpolator(new DecelerateInterpolator()).start();
         old.animate().translationX(px(SHEET_W)).setDuration(260).setInterpolator(new DecelerateInterpolator()).withEndAction(()->finishTransition(()->{
-            card.removeView(old);detail=null;detailKey=null;
+            card.removeView(old);detail=null;detailKey=null;settingsChild=null;
             controls.setDescendantFocusability(ViewGroup.FOCUS_AFTER_DESCENDANTS);rebuildKeepingPosition();
         })).start();
     }
@@ -316,10 +471,11 @@ final class ControlCenterPanel extends FrameLayout {
     }
     private void cancelMotion(){pendingBack=null;if(scrimMotion!=null){scrimMotion.cancel();scrimMotion=null;}if(card!=null)card.animate().cancel();if(controls!=null)controls.animate().cancel();if(detail!=null)detail.animate().cancel();animate().cancel();sliding=false;}
     private void prepareControls(){
+        stopShortcutCapture();
         cancelMotion();
         if(card==null){rebuild();return;}
         if(detail!=null)card.removeView(detail);
-        detail=null;detailKey=null;
+        detail=null;detailKey=null;settingsChild=null;
         card.setAlpha(1f);card.setTranslationX(0f);
         controls.setAlpha(1f);controls.setTranslationX(0f);
         controls.setDescendantFocusability(ViewGroup.FOCUS_AFTER_DESCENDANTS);
@@ -327,7 +483,7 @@ final class ControlCenterPanel extends FrameLayout {
         updateTiles();
     }
     private void rebuild(){
-        cancelMotion();removeAllViews();groups.clear();actions.clear();tileParts.clear();detailKey=null;detail=null;
+        cancelMotion();removeAllViews();groups.clear();actions.clear();tileParts.clear();detailKey=null;detail=null;settingsChild=null;
         card=NativeTheme.sheet(getContext());card.setOnClickListener(v->{});
         if(isVisible())GlassBackdrop.attach(card);
         addView(card,NativeTheme.sheetParams(getContext()));
@@ -346,12 +502,28 @@ final class ControlCenterPanel extends FrameLayout {
         View ap=tile("airplay",R.drawable.ic_airplay,"AirPlay",airHeadline(air),airColor(air),this::openAirPlay);
         View remote=tile("remote",R.drawable.ic_btp_remote,"Phone remote",host.remoteSummary(),0,()->openDetail("remote","Phone remote",host.remote()));
         View input=tile("input",R.drawable.ic_feather_input,"Inputs","HDMI & sources",0,this::openInputs);
-        View look=tile(host.usesPictureTile()?"picture":"appearance",R.drawable.ic_feather_sliders,host.usesPictureTile()?"Picture":"Appearance",host.usesPictureTile()?"Brightness & display":"Layout & wallpaper",0,()->{if(host.usesPictureTile())openPicture();else openAppearance();});
-        addTiles(18,net,bt);addTiles(12,ap,remote);addTiles(12,input,look);
+        String launcherSettings = getContext().getString(R.string.panel_launcher_settings);
+        View launcher = tile(LAUNCHER_SETTINGS, R.drawable.ic_feather_sliders, launcherSettings,
+                getContext().getString(R.string.panel_launcher_settings_subtitle), 0, this::openLauncherSettings);
+        addTiles(18,net,bt);addTiles(12,ap,remote);addTiles(12,input,launcher);
 
         View spacer=new View(getContext());controls.addView(spacer,new LinearLayout.LayoutParams(-1,0,1));
-        View settings=row("settings","System settings","Network, display, sound and more",R.drawable.ic_feather_settings,host::settings,true,true);
-        controls.addView(settings,new LinearLayout.LayoutParams(-1,px(64)));groups.add(Arrays.asList(settings));
+        View settings = row("settings", "System settings", host.hasPictureControl() ? null
+                : "Network, display, sound and more", R.drawable.ic_feather_settings, host::settings, !host.hasPictureControl(), true);
+        if (host.hasPictureControl()) {
+            View picture = row("picture", "Picture", null, R.drawable.ic_feather_sliders,
+                    this::openPicture, false, true);
+            LinearLayout footer = new LinearLayout(getContext());
+            LinearLayout.LayoutParams pictureParams = new LinearLayout.LayoutParams(0, -1, 1);
+            pictureParams.setMarginEnd(px(12));
+            footer.addView(picture, pictureParams);
+            footer.addView(settings, new LinearLayout.LayoutParams(0, -1, 1));
+            controls.addView(footer, new LinearLayout.LayoutParams(-1, px(64)));
+            groups.add(Arrays.asList(picture, settings));
+        } else {
+            controls.addView(settings, new LinearLayout.LayoutParams(-1, px(64)));
+            groups.add(Arrays.asList(settings));
+        }
     }
     private void addTiles(int top,View a,View b){
         LinearLayout line=new LinearLayout(getContext());

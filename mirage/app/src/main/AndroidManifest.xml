@@ -213,7 +213,8 @@
         <activity android:name=".ControlCenterActivity" android:exported="false"
             android:theme="@style/Theme.GlassControls" android:excludeFromRecents="true"
             android:taskAffinity="${applicationId}.controls" android:launchMode="singleTask" />
-        <service android:name=".SettingsKeyService" android:exported="true" android:process=":airplay"
+        <!-- Share the live binding and focused capture window with both Control Center hosts. -->
+        <service android:name=".SettingsKeyService" android:exported="true"
             android:label="Mirage Settings button"
             android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
             <intent-filter><action android:name="android.accessibilityservice.AccessibilityService" /></intent-filter>
