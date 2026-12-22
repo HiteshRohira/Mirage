@@ -12,8 +12,8 @@
   --good:#5fd08f;--wait:#f2c46b;--bad:#ff7a6e;
   --r-key:22px;--r-field:16px;--r-sheet:28px;
   --gap:10px;--side:20px;
-  --key-h:clamp(62px,9.6dvh,88px);
-  --minor-h:clamp(56px,7.8dvh,72px);
+  --key-h:clamp(62px,9.2dvh,84px);
+  --minor-h:clamp(58px,8.2dvh,76px);
   font-family:-apple-system,BlinkMacSystemFont,system-ui,"Segoe UI",sans-serif;
   color:var(--text);background:var(--bg);
   -webkit-tap-highlight-color:transparent;-webkit-text-size-adjust:100%}
@@ -30,7 +30,9 @@ button:disabled{cursor:default}
 button:focus-visible{outline:2px solid var(--text);outline-offset:3px}
 svg{display:block;width:26px;height:26px;fill:none;stroke:currentColor;stroke-width:1.9;stroke-linecap:round;stroke-linejoin:round;pointer-events:none}
 svg.solid{fill:currentColor}
-.flip{transform:scaleX(-1)}
+/* Room for the number inside the arrow. */
+.key svg.skip,.tile svg.skip{width:30px;height:30px;margin:-2px 0;stroke-width:1.7}
+symbol text{font-size:8.6px;font-weight:700;letter-spacing:-.03em;text-anchor:middle;fill:currentColor;stroke:none}
 .symbols{display:none}
 .sr-only{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
 .haptic{position:fixed;left:-100px;top:-100px;opacity:0;pointer-events:none}
@@ -79,25 +81,23 @@ main:not(.ready) .pad-hint{visibility:hidden}
 .center.lit{background:#b9b8c0;transform:scale(.94);transition:none}
 .pad-hint{margin-top:14px;font-size:13px;line-height:18px;color:var(--muted)}
 
-/* Dock: three keys, a quieter row under them, and a tall volume rocker that
-   the thumb can tell apart by shape and place. */
-.dock{flex:none;display:grid;gap:var(--gap);grid-template-columns:repeat(4,1fr);grid-template-rows:var(--key-h) var(--minor-h) 60px;
-  grid-template-areas:"back home play volume" "rewind forward mute volume" "type type type type"}
-.back{grid-area:back}.home{grid-area:home}.play{grid-area:play}
-.rewind{grid-area:rewind}.forward{grid-area:forward}.mute{grid-area:mute}
+/* Dock: a quieter row, three main keys nearest the thumb, and a tall volume
+   rocker that it can tell apart by shape and place. The six keys can be
+   rearranged, so each place has its look, not each key. */
+.dock{flex:none;display:grid;gap:var(--gap);grid-template-columns:repeat(4,1fr);grid-template-rows:var(--minor-h) var(--key-h) 60px}
 .key{border-radius:var(--r-key);background:var(--raised);display:flex;flex-direction:column;align-items:center;justify-content:center;gap:6px}
 .key span{font-size:13px;line-height:16px;font-weight:500}
-.key.minor{background:var(--plate);color:#c9c8d0}
-.key.pressed,.volume button.pressed,.key:active:not(:disabled),.volume button:active:not(:disabled){background:var(--press);color:var(--text);transition:none}
+.key:nth-child(-n+3){background:var(--plate);color:#c9c8d0}
+.dock .key.pressed,.volume button.pressed,.dock .key:active:not(:disabled),.volume button:active:not(:disabled){background:var(--press);color:var(--text);transition:none}
 .key.pressed{transform:scale(.96)}
-.volume{grid-area:volume;position:relative;display:flex;flex-direction:column;border-radius:40px;overflow:hidden;background:var(--plate)}
+.volume{grid-area:1/4/3/5;position:relative;display:flex;flex-direction:column;border-radius:40px;overflow:hidden;background:var(--plate)}
 .volume button{flex:1;position:relative;display:grid;place-items:center}
 .volume-label{flex:none;text-align:center;font-size:13px;line-height:20px;font-weight:500;color:var(--muted);pointer-events:none}
 /* Each half also takes the taps that land on its side of the label. */
 .volume button::after{content:"";position:absolute;left:0;right:0;height:10px}
 .volume button:first-child::after{top:100%}
 .volume button:last-child::after{bottom:100%}
-.type-bar{grid-area:type;margin-top:4px;display:flex;align-items:center;gap:12px;padding:0 18px;border-radius:var(--r-field);box-shadow:inset 0 0 0 1.5px #34353c;color:var(--muted);font-size:16px;text-align:left}
+.type-bar{grid-area:3/1/4/5;margin-top:4px;display:flex;align-items:center;gap:12px;padding:0 18px;border-radius:var(--r-field);box-shadow:inset 0 0 0 1.5px #34353c;color:var(--muted);font-size:16px;text-align:left}
 .type-bar svg{width:24px;height:24px}
 .type-bar:active:not(:disabled){background:var(--plate);color:var(--text)}
 
@@ -157,6 +157,17 @@ textarea:focus{box-shadow:inset 0 0 0 1.5px #6b6c76}
 [aria-checked="true"]>.switch{background:#2f9e60}
 [aria-checked="true"]>.switch::before{transform:translateX(20px)}
 
+/* Arranging: the same six places as on the dock, then the spare buttons. */
+.sheet h3{margin:0 0 8px;font-size:14px;line-height:18px;font-weight:600;color:var(--muted)}
+.tiles{display:grid;grid-template-columns:repeat(3,1fr);gap:var(--gap);margin-bottom:20px}
+.tile{position:relative;height:66px;border-radius:var(--r-key);background:var(--raised);display:flex;flex-direction:column;align-items:center;justify-content:center;gap:6px;touch-action:none}
+.tile span{font-size:13px;line-height:16px;font-weight:500}
+.spare .tile{background:transparent;box-shadow:inset 0 0 0 1.5px #3a3b42;color:var(--muted)}
+.tile[aria-pressed="true"]{background:var(--text);color:var(--ink);box-shadow:none}
+.tile.over{box-shadow:inset 0 0 0 2px var(--text)}
+.tile.dragging{z-index:1;background:var(--press);color:var(--text);box-shadow:0 8px 24px rgba(0,0,0,.45);transition:none}
+.quiet:disabled{opacity:.4}
+
 .steps{list-style:none;counter-reset:step;margin:0 0 24px;padding:0;display:flex;flex-direction:column;gap:16px}
 .steps li{counter-increment:step;display:grid;grid-template-columns:30px 1fr;gap:14px;align-items:start}
 .steps li::before{content:counter(step);display:grid;place-items:center;height:30px;border-radius:50%;background:var(--raised);font-size:15px;font-weight:600}
@@ -172,7 +183,7 @@ textarea:focus{box-shadow:inset 0 0 0 1.5px #6b6c76}
 @media (max-height:560px){
   :root{--gap:8px;--key-h:56px;--minor-h:56px}
   .key span{display:none}
-  .dock{grid-template-rows:var(--key-h) var(--minor-h) 52px}
+  .dock{grid-template-rows:var(--minor-h) var(--key-h) 52px}
   .volume-label{display:none}
   .volume button::after{display:none}}
 @media (orientation:landscape) and (max-height:500px){
@@ -180,7 +191,7 @@ textarea:focus{box-shadow:inset 0 0 0 1.5px #6b6c76}
   header{grid-area:1/2}
   .notice{grid-area:2/2;margin:8px 0;padding:10px 14px}
   .notice h2,main:not(.ready) .type-bar{display:none}
-  main:not(.ready) .dock{grid-template-rows:var(--key-h) var(--minor-h)}
+  main:not(.ready) .dock{grid-template-rows:var(--minor-h) var(--key-h)}
   .pad-wrap{grid-area:1/1/4/2;margin:0}
   .dock{grid-area:3/2;align-self:end}}
 @media (prefers-reduced-motion:reduce){*,*::before{animation:none!important;transition:none!important}}

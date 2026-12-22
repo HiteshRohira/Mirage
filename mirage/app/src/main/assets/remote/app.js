@@ -16,6 +16,34 @@ function haptic(){
   $('hapticLabel').click();
 }
 
+// ── Buttons ──
+// Every button this remote can show: [label, spoken label, icon, icon class].
+// Each app picks its own skip length; 10 seconds is the usual one.
+// The TV only accepts names in GlassRemoteServer.KEYS.
+const BUTTONS={
+  rewind:['Rewind','Rewind 10 seconds','rewind','skip'],
+  forward:['Forward','Forward 10 seconds','forward','skip'],
+  mute:['Mute','Mute','mute'],
+  back:['Back','Back','back'],
+  home:['Home','Home','home'],
+  playPause:['Play','Play or pause','playPause','solid'],
+  previous:['Previous','Previous','previous','solid'],
+  next:['Next','Next','skipNext','solid'],
+  captions:['Subtitles','Subtitles','captions'],
+  menu:['Menu','Menu','menu'],
+  power:['Power','Power','power']};
+const DEFAULT_LAYOUT=['rewind','forward','mute','back','home','playPause'];
+// The six keys in reading order, kept on this phone.
+let layout=loadLayout();
+function loadLayout(){
+  try{const saved=JSON.parse(store.get('glass.buttons','null'));
+    if(Array.isArray(saved)&&saved.length===6&&new Set(saved).size===6&&saved.every(k=>Object.hasOwn(BUTTONS,k)))return saved;
+  }catch{}
+  return [...DEFAULT_LAYOUT];
+}
+function face(key){const [label,,icon,look='']=BUTTONS[key];return `<svg class="${look}"><use href="#${icon}"/></svg><span>${label}</span>`;}
+function paintDock(){document.querySelectorAll('.key').forEach((b,i)=>{const key=layout[i];b.dataset.key=key;b.innerHTML=face(key);b.setAttribute('aria-label',BUTTONS[key][1]);});}
+
 // ── Network ──
 // Every request has a deadline, so a dropped connection (phone or TV asleep,
 // Wi-Fi change) fails and recovers instead of holding the key queue forever.
@@ -104,7 +132,7 @@ async function poll(){
 async function action(fn){if(busy)return;busy=true;feedback('');try{await fn();}catch(e){feedback(e.message);}finally{busy=false;}}
 
 // ── Sheets ──
-const sheets=['pairPanel','nativePanel','settingsPanel','keyboardPanel','installPanel'];
+const sheets=['pairPanel','nativePanel','settingsPanel','layoutPanel','keyboardPanel','installPanel'];
 const isOpen=id=>!$(id).hidden;
 const sheetOpen=()=>sheets.some(isOpen);
 // Sheets are modal dialogs: the page behind is inert for screen readers and
@@ -137,6 +165,61 @@ $('tvText').addEventListener('keydown',event=>{if(event.key==='Enter'&&!event.sh
 // Settings toggles
 function paintSettings(){$('hapticsSwitch').setAttribute('aria-checked',String(haptics));}
 $('hapticsSwitch').addEventListener('click',()=>{haptics=!haptics;store.set('glass.haptics',haptics?'on':'off');paintSettings();haptic();});
+
+// ── Arranging the buttons ──
+// Tiles are the six keys, then the spare ones. Swapping two tiles is the only
+// move, by dragging one onto the other or by tapping both.
+let picked=null,drag=null,suppressClick=false;
+function paintTiles(focusKey){
+  const spare=Object.keys(BUTTONS).filter(k=>!layout.includes(k));
+  const tile=key=>`<button class="tile" data-tile="${key}" aria-pressed="${key===picked}" aria-label="${BUTTONS[key][1]}">${face(key)}</button>`;
+  $('slotTiles').innerHTML=layout.map(tile).join('');$('spareTiles').innerHTML=spare.map(tile).join('');
+  $('resetLayout').disabled=layout.every((k,i)=>k===DEFAULT_LAYOUT[i]);
+  if(focusKey)document.querySelector(`[data-tile="${focusKey}"]`)?.focus({preventScroll:true});
+}
+function swap(a,b){
+  const i=layout.indexOf(a),j=layout.indexOf(b);
+  if(a===b||(i<0&&j<0))return false;   // the order of spare buttons means nothing
+  if(i>=0)layout[i]=b;
+  if(j>=0)layout[j]=a;
+  store.set('glass.buttons',JSON.stringify(layout));paintDock();haptic();
+  return true;
+}
+function choose(key){
+  if(picked===null)picked=key;
+  else if(swap(picked,key)||picked===key)picked=null;
+  else picked=key;
+  paintTiles(key);
+}
+const tileAt=(x,y)=>document.elementsFromPoint(x,y).map(e=>e.closest('.tile')).find(t=>t&&t!==drag?.tile);
+function endDrag(){if(!drag)return;drag.tile.classList.remove('dragging');drag.tile.style.transform='';drag.over?.classList.remove('over');drag=null;}
+$('arrange').addEventListener('pointerdown',e=>{
+  const tile=e.target.closest('.tile');if(!tile||drag||e.button)return;
+  drag={tile,id:e.pointerId,x:e.clientX,y:e.clientY,moved:false,over:null};tile.setPointerCapture?.(e.pointerId);
+});
+$('arrange').addEventListener('pointermove',e=>{
+  if(!drag||e.pointerId!==drag.id)return;
+  const dx=e.clientX-drag.x,dy=e.clientY-drag.y;
+  if(!drag.moved&&Math.hypot(dx,dy)<8)return;
+  if(!drag.moved){drag.moved=true;drag.tile.classList.add('dragging');}
+  drag.tile.style.transform=`translate(${dx}px,${dy}px) scale(1.06)`;
+  const over=tileAt(e.clientX,e.clientY);
+  if(over!==drag.over){drag.over?.classList.remove('over');over?.classList.add('over');drag.over=over;}
+});
+$('arrange').addEventListener('pointerup',e=>{
+  if(!drag||e.pointerId!==drag.id)return;
+  if(!drag.moved){endDrag();return;}   // a tap arrives as a click
+  const from=drag.tile.dataset.tile,to=drag.over?.dataset.tile;
+  suppressClick=true;setTimeout(()=>{suppressClick=false;});
+  endDrag();
+  if(to&&swap(from,to))picked=null;
+  paintTiles();
+});
+$('arrange').addEventListener('pointercancel',endDrag);
+$('arrange').addEventListener('click',e=>{const tile=e.target.closest('.tile');if(tile&&!suppressClick)choose(tile.dataset.tile);});
+$('openLayout').addEventListener('click',()=>{picked=null;paintTiles();openSheet('layoutPanel');});
+$('closeLayout').addEventListener('click',closeSheets);
+$('resetLayout').addEventListener('click',()=>{layout=[...DEFAULT_LAYOUT];picked=null;store.set('glass.buttons',JSON.stringify(layout));paintDock();paintTiles();haptic();});
 
 // ── Keys: one in-flight queue so presses arrive in order; drop floods.
 // The TV accepts a key at once and presses it in order, so this queue drains
@@ -254,7 +337,7 @@ $('shareNow').addEventListener('click',async()=>{
 });
 if(!navigator.share){$('shareNow').hidden=true;$('installLater').textContent='Got it';$('installLater').className='primary';}
 
-paintSettings();paintPin();fitPad();render();
+paintDock();paintSettings();paintPin();fitPad();render();
 (async()=>{
   try{await api('status');authenticated=true;if(pairPin)history.replaceState(null,'','/');}
   catch{if(!authenticated)await autoPair();}

@@ -72,6 +72,7 @@ final class LiquidGlassDrawable extends Drawable {
     }
 
     Style style() { return style; }
+    float radius() { return radius; }
 
     /** Switch a row between idle and selected without allocating. */
     void setSelected(boolean selected) {

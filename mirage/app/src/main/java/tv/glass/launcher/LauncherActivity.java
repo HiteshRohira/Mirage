@@ -8055,7 +8055,7 @@ public class LauncherActivity extends Activity {
             final int idx = i, rowId = pageRows[i];
             android.widget.LinearLayout row = new android.widget.LinearLayout(this);
             row.setGravity(Gravity.CENTER_VERTICAL);
-            int side = NativeTheme.px(this, 16), top = NativeTheme.px(this, 9);
+            int side = NativeTheme.px(this, SheetUi.PLATE_PAD), top = NativeTheme.px(this, 9);
             row.setPadding(side, top, side, top);
             row.setMinimumHeight(NativeTheme.px(this, SheetUi.ROW_H));
 
@@ -8616,14 +8616,12 @@ public class LauncherActivity extends Activity {
         card.addView(col, new android.widget.LinearLayout.LayoutParams(MATCH, WRAP));
 
         android.widget.LinearLayout strip = new android.widget.LinearLayout(this);
-        android.widget.ScrollView pickerScroll = listScroll(strip);
+        android.widget.ScrollView pickerScroll = listScroll(card, strip);
         pickerScroll.setVisibility(View.GONE);
-        card.addView(pickerScroll, new android.widget.LinearLayout.LayoutParams(MATCH, 0, 1f));
 
         android.widget.LinearLayout hideStrip = new android.widget.LinearLayout(this);
-        android.widget.ScrollView hideScroll = listScroll(hideStrip);
+        android.widget.ScrollView hideScroll = listScroll(card, hideStrip);
         hideScroll.setVisibility(View.GONE);
-        card.addView(hideScroll, new android.widget.LinearLayout.LayoutParams(MATCH, 0, 1f));
 
         ov.addView(card, NativeTheme.sheetParams(this));
         r.addView(ov);
@@ -8641,32 +8639,20 @@ public class LauncherActivity extends Activity {
     private android.widget.LinearLayout sheetCard() {
         android.widget.LinearLayout card = new android.widget.LinearLayout(this);
         SheetUi.inset(card);
-        // Lists scroll under a fixed header and out through the sheet's bottom.
-        card.setClipChildren(true);
-        card.setPadding(card.getPaddingLeft(), card.getPaddingTop(), card.getPaddingRight(), 0);
-        card.setBackground(NativeTheme.glass(this, NativeTheme.R_SHEET, true));
-        card.setElevation(NativeTheme.px(this, 18));
-        card.setClipToOutline(true);
+        NativeTheme.sheetSurface(card);
         return card;
     }
 
-    private android.widget.ScrollView listScroll(android.widget.LinearLayout list) {
+    private android.widget.ScrollView listScroll(android.widget.LinearLayout card, android.widget.LinearLayout list) {
         list.setOrientation(android.widget.LinearLayout.VERTICAL);
-        android.widget.ScrollView sv = new android.widget.ScrollView(this);
-        sv.setVerticalScrollBarEnabled(false);
-        sv.setOverScrollMode(View.OVER_SCROLL_NEVER);
-        sv.setFocusable(false);
-        sv.setPadding(0, 0, 0, NativeTheme.px(this, SheetUi.PAD));
-        sv.setClipToPadding(false);
-        sv.addView(list, new FrameLayout.LayoutParams(MATCH, WRAP));
-        return sv;
+        return SheetUi.scroll(card, list);
     }
 
     /** An empty row with the shared sheet metrics. */
     private android.widget.LinearLayout listRow() {
         android.widget.LinearLayout row = new android.widget.LinearLayout(this);
         row.setGravity(Gravity.CENTER_VERTICAL);
-        int side = NativeTheme.px(this, 16), top = NativeTheme.px(this, 9);
+        int side = NativeTheme.px(this, SheetUi.PLATE_PAD), top = NativeTheme.px(this, 9);
         row.setPadding(side, top, side, top);
         row.setMinimumHeight(NativeTheme.px(this, SheetUi.ROW_H));
         NativeTheme.setRow(row, false, NativeTheme.R_ROW);
@@ -8691,7 +8677,12 @@ public class LauncherActivity extends Activity {
     /** [app icon][name], used by the app picker and the hidden apps list. */
     private void addAppRow(android.widget.LinearLayout list, String label, Bitmap icon) {
         android.widget.LinearLayout row = listRow();
-        row.addView(listIcon(icon));
+        // Centred on the 24-unit icon column, so names line up with other rows.
+        ImageView art = listIcon(icon);
+        android.widget.LinearLayout.LayoutParams al = (android.widget.LinearLayout.LayoutParams) art.getLayoutParams();
+        al.setMarginStart(-NativeTheme.px(this, 4));
+        al.setMarginEnd(NativeTheme.px(this, 10));
+        row.addView(art);
         TextView name = SheetUi.text(this, label, NativeTheme.ROW, false);
         name.setSingleLine(true);
         name.setEllipsize(TextUtils.TruncateAt.END);
@@ -11149,8 +11140,7 @@ public class LauncherActivity extends Activity {
         new SheetUi.Header(card, getString(R.string.folder_picker_title),
                 getString(R.string.folder_picker_caption), true);
         android.widget.LinearLayout colL = new android.widget.LinearLayout(this);
-        android.widget.ScrollView sv = listScroll(colL);
-        card.addView(sv, new android.widget.LinearLayout.LayoutParams(MATCH, 0, 1f));
+        android.widget.ScrollView sv = listScroll(card, colL);
         ov.addView(card, NativeTheme.sheetParams(this));
         r.addView(ov);
         folderPickerOverlay = ov;

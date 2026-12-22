@@ -21,12 +21,12 @@
 </section>
 
 <section class="dock" id="dock" aria-label="Controls">
-  <button data-key="back" class="key back" aria-label="Back"><svg><use href="#back"/></svg><span>Back</span></button>
-  <button data-key="home" class="key home" aria-label="Home"><svg><use href="#home"/></svg><span>Home</span></button>
-  <button data-key="playPause" class="key play" aria-label="Play or pause"><svg class="solid"><use href="#playPause"/></svg><span>Play</span></button>
-  <button data-key="rewind" class="key minor rewind" aria-label="Rewind"><svg class="solid"><use href="#rewind"/></svg></button>
-  <button data-key="forward" class="key minor forward" aria-label="Fast forward"><svg class="solid flip"><use href="#rewind"/></svg></button>
-  <button data-key="mute" class="key minor mute" aria-label="Mute"><svg><use href="#mute"/></svg></button>
+  <button class="key" data-key="rewind"></button>
+  <button class="key" data-key="forward"></button>
+  <button class="key" data-key="mute"></button>
+  <button class="key" data-key="back"></button>
+  <button class="key" data-key="home"></button>
+  <button class="key" data-key="playPause"></button>
   <div class="volume" role="group" aria-label="Volume">
     <button data-key="volumeUp" aria-label="Volume up"><svg><use href="#plus"/></svg></button>
     <span class="volume-label" aria-hidden="true">Volume</span>
@@ -56,9 +56,20 @@
   <div class="sheet-heading"><h2 id="settingsTitle">Settings</h2><button id="closeSettings" class="icon-button plate" aria-label="Close settings"><svg><use href="#close"/></svg></button></div>
   <div class="list">
     <button id="hapticsSwitch" class="list-row" role="switch" aria-checked="true"><span>Vibrate on tap</span><span class="switch" aria-hidden="true"></span></button>
+    <button id="openLayout" class="list-row"><span>Arrange buttons</span><svg><use href="#next"/></svg></button>
     <button id="openSetup" class="list-row"><span>TV connection</span><span class="value" id="connectionValue"></span><svg><use href="#next"/></svg></button>
     <button id="openInstall" class="list-row" hidden><span>Add to Home Screen</span><svg><use href="#next"/></svg></button>
   </div>
+</section>
+
+<section id="layoutPanel" class="sheet" role="dialog" aria-modal="true" hidden aria-labelledby="layoutTitle">
+  <div class="sheet-heading"><h2 id="layoutTitle">Arrange buttons</h2><button id="closeLayout" class="icon-button plate" aria-label="Close"><svg><use href="#close"/></svg></button></div>
+  <p>Drag a button onto another to swap them, or tap one, then the other.</p>
+  <div id="arrange">
+    <h3 id="onRemote">On the remote</h3><div class="tiles" id="slotTiles" role="group" aria-labelledby="onRemote"></div>
+    <h3 id="spare">More buttons</h3><div class="tiles spare" id="spareTiles" role="group" aria-labelledby="spare"></div>
+  </div>
+  <div class="stack"><button id="resetLayout" class="quiet">Reset to default</button></div>
 </section>
 
 <section id="installPanel" class="sheet" role="dialog" aria-modal="true" hidden aria-labelledby="installTitle">
@@ -89,7 +100,13 @@
 <symbol id="home" viewBox="0 0 24 24"><path d="M4 10.5 12 4l8 6.5V19a1 1 0 0 1-1 1h-4.5v-6h-5v6H5a1 1 0 0 1-1-1Z"/></symbol>
 <symbol id="keyboard" viewBox="0 0 24 24"><rect x="2" y="5" width="20" height="14" rx="3"/><path d="M6.5 9.5h.01M10.2 9.5h.01M13.8 9.5h.01M17.5 9.5h.01M8 14.5h8"/></symbol>
 <symbol id="playPause" viewBox="0 0 24 24"><path d="M3 6v12l9-6ZM16 6v12M20.5 6v12"/></symbol>
-<symbol id="rewind" viewBox="0 0 24 24"><path d="M11 6.5 3 12l8 5.5ZM21 6.5 13 12l8 5.5Z"/></symbol>
+<symbol id="rewind" viewBox="0 0 24 24"><path d="M9 4.5h3.2a8.4 8.4 0 1 1-8.4 8.4M12 1.7 9 4.5l3 2.8"/><text x="12.2" y="15.9">10</text></symbol>
+<symbol id="forward" viewBox="0 0 24 24"><path d="M15 4.5h-3.2a8.4 8.4 0 1 0 8.4 8.4M12 1.7l3 2.8-3 2.8"/><text x="11.8" y="15.9">10</text></symbol>
+<symbol id="skipNext" viewBox="0 0 24 24"><path d="M5 6v12l10-6ZM19 6v12"/></symbol>
+<symbol id="previous" viewBox="0 0 24 24"><path d="M19 6v12L9 12ZM5 6v12"/></symbol>
+<symbol id="captions" viewBox="0 0 24 24"><rect x="2.5" y="5" width="19" height="14" rx="3"/><path d="M6.5 11h5M15 11h2.5M6.5 15H9M12.5 15h5"/></symbol>
+<symbol id="menu" viewBox="0 0 24 24"><path d="M4 7h16M4 12h16M4 17h16"/></symbol>
+<symbol id="power" viewBox="0 0 24 24"><path d="M12 3v9M7 6.2a8 8 0 1 0 10 0"/></symbol>
 <symbol id="mute" viewBox="0 0 24 24"><path d="M11.5 5 7 9H3.5v6H7l4.5 4ZM16 9.5l5 5M21 9.5l-5 5"/></symbol>
 <symbol id="settings" viewBox="0 0 24 24"><path d="M3 7.5h9M18 7.5h3M3 16.5h3M12 16.5h9"/><circle cx="15" cy="7.5" r="3"/><circle cx="9" cy="16.5" r="3"/></symbol>
 <symbol id="plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>

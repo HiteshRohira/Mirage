@@ -126,7 +126,7 @@ final class SystemControlPages {
         info(R.drawable.ic_feather_wifi,ssid,"open".equals(security)?"This network has no password, so others nearby can see what you send.":"Enter the password. Mirage passes it to Android and doesn’t keep it.");
         password=new EditText(activity);password.setSingleLine(true);password.setSaveEnabled(false);password.setHint("Password");password.setInputType(InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_VARIATION_PASSWORD);
         password.setTypeface(NativeTheme.regular());password.setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX,NativeTheme.textPx(activity,NativeTheme.ROW));
-        password.setMinimumHeight(px(SheetUi.ROW_H));password.setPadding(px(16),px(9),px(16),px(9));
+        password.setMinimumHeight(px(SheetUi.ROW_H));password.setPadding(px(SheetUi.PLATE_PAD),px(9),px(SheetUi.PLATE_PAD),px(9));
         View.OnFocusChangeListener field=(v,f)->{SheetUi.select(v,f);((EditText)v).setHintTextColor(f?NativeTheme.ON_SELECTED_DIM:NativeTheme.TEXT_DIM);};
         password.setBackground(null);password.setOnFocusChangeListener(field);field.onFocusChange(password,false);
         if(!"open".equals(security))SheetUi.add(page,password);

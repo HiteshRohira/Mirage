@@ -301,20 +301,14 @@ final class BluetoothPanel {
 
         LinearLayout c = new LinearLayout(activity);
         SheetUi.inset(c);
-        c.setBackground(NativeTheme.glass(activity, NativeTheme.R_SHEET, true));
-        c.setElevation(px(18));
-        c.setClipToOutline(true);
+        NativeTheme.sheetSurface(c);
 
         header = new SheetUi.Header(c, "Bluetooth", null, true);
 
         LinearLayout col = new LinearLayout(activity);
         col.setOrientation(LinearLayout.VERTICAL);
         // A long device list scrolls; the highlight pulls its row into view.
-        ScrollView sv = new ScrollView(activity);
-        sv.setVerticalScrollBarEnabled(false);
-        sv.setFocusable(false);
-        sv.addView(col, new ScrollView.LayoutParams(-1, -2));
-        c.addView(sv, new LinearLayout.LayoutParams(-1, 0, 1));
+        ScrollView sv = SheetUi.scroll(c, col);
 
         c.setLayoutParams(NativeTheme.sheetParams(activity));
         ov.addView(c);

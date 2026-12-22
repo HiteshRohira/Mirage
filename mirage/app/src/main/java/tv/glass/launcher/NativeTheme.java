@@ -20,8 +20,8 @@ final class NativeTheme {
     static final int ON_SELECTED = 0xFF15151A, ON_SELECTED_DIM = 0xFF5B5A63;
     /** One status vocabulary for every dot, badge and toggle. */
     static final int OK = 0xFF5FD08F, BUSY = 0xFFF2C46B, ERROR = 0xFFFF7A6E, ACTIVE = 0xFF7DB4FF, OFF = 0x66FFFFFF;
-    /** Corner radii: sheet > card > row, so nested corners stay concentric. */
-    static final float R_SHEET = 30, R_CARD = 20, R_ROW = 16;
+    /** Corner radii: the sheet itself, and every tile, card and row on it. */
+    static final float R_SHEET = 30, R_ROW = 18;
 
     private static Typeface light, regular, medium;
     static synchronized void init(Context context) {
@@ -93,10 +93,13 @@ final class NativeTheme {
     /** The shared right-edge glass sheet used by Control Center and Bluetooth. */
     static FrameLayout sheet(Context c) {
         FrameLayout card = new FrameLayout(c);
-        card.setBackground(glass(c, R_SHEET, true));
-        card.setElevation(px(c, 18));
-        card.setClipToOutline(true);
+        sheetSurface(card);
         return card;
+    }
+    static void sheetSurface(View card) {
+        card.setBackground(glass(card.getContext(), R_SHEET, true));
+        card.setElevation(px(card.getContext(), 18));
+        card.setClipToOutline(true);
     }
     static FrameLayout.LayoutParams sheetParams(Context c) {
         FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(px(c, ControlCenterPanel.SHEET_W), -1, Gravity.END);

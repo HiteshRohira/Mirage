@@ -34,8 +34,8 @@ final class GlassRemoteServer implements AutoCloseable {
     private volatile boolean closed;
     private volatile String operationError="";
     private ServerSocket server;
-    private static final Map<String,Integer> KEYS;
-    static{Map<String,Integer> keys=new HashMap<>();keys.put("up",19);keys.put("down",20);keys.put("left",21);keys.put("right",22);keys.put("ok",23);keys.put("back",4);keys.put("home",3);keys.put("playPause",85);keys.put("volumeUp",24);keys.put("volumeDown",25);keys.put("mute",164);keys.put("rewind",89);keys.put("forward",90);keys.put("delete",67);keys.put("enter",66);KEYS=Collections.unmodifiableMap(keys);}
+    static final Map<String,Integer> KEYS;
+    static{Map<String,Integer> keys=new HashMap<>();keys.put("up",19);keys.put("down",20);keys.put("left",21);keys.put("right",22);keys.put("ok",23);keys.put("back",4);keys.put("home",3);keys.put("playPause",85);keys.put("volumeUp",24);keys.put("volumeDown",25);keys.put("mute",164);keys.put("rewind",89);keys.put("forward",90);keys.put("delete",67);keys.put("enter",66);keys.put("next",87);keys.put("previous",88);keys.put("captions",175);keys.put("menu",82);keys.put("power",26);KEYS=Collections.unmodifiableMap(keys);}
     /** @param onLockout runs (on a request thread) when repeated wrong codes close pairing. */
     GlassRemoteServer(Context context,Runnable onLockout)throws Exception{this.context=context.getApplicationContext();this.onLockout=onLockout;GlassRemoteAccess.load(context);tv=new TvRemoteClient(context);}
     /** Current authoritative pairing material, including cross-process revocation.

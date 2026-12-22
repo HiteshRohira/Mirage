@@ -88,11 +88,12 @@ public final class KeyInjector {
     }
 
     /** The phone remote's fixed keys: directions, OK, Enter, Back, Home,
-     *  volume, mute, media and Delete. */
+     *  volume, mute, media, Delete, Power, Menu and Captions. */
     static boolean allowedKey(int code) {
         switch (code) {
             case 3: case 4: case 19: case 20: case 21: case 22: case 23: case 24: case 25:
-            case 66: case 67: case 85: case 89: case 90: case 164: return true;
+            case 26: case 66: case 67: case 82: case 85: case 87: case 88: case 89: case 90:
+            case 164: case 175: return true;
             default: return false;
         }
     }

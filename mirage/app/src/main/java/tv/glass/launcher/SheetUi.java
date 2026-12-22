@@ -4,6 +4,7 @@ import android.content.Context;
 import android.content.res.ColorStateList;
 import android.graphics.Canvas;
 import android.graphics.Paint;
+import android.graphics.Rect;
 import android.text.TextUtils;
 import android.util.TypedValue;
 import android.view.Gravity;
@@ -17,8 +18,10 @@ import android.widget.TextView;
 /** The one header, row, note and status dot shared by every page of the side
  *  sheet, so moving between pages only changes the content. */
 final class SheetUi {
-    /** Sheet inset, minimum row height and the gap between rows, in px() units. */
-    static final int PAD = 28, ROW_H = 64, GAP = 8;
+    /** The whole sheet's spacing, in px() units: its inset, the minimum row
+     *  height, the gap between any two plates, and a plate's own side padding.
+     *  Tiles, cards and rows all use these, so every page shares its edges. */
+    static final int PAD = 28, ROW_H = 64, GAP = 10, PLATE_PAD = 16;
     /** How far the focused Back plate reaches past the content edge. */
     private static final int OUTSET = 12;
     private static final int ERROR_ON_SELECTED = 0xFFB3261E;
@@ -32,6 +35,30 @@ final class SheetUi {
         page.setPadding(pad, px(page, 22), pad, pad);
         page.setClipChildren(false);
         page.setClipToPadding(false);
+    }
+
+    /** The page's scrolling list. It slides under the fixed header and out
+     *  through the bottom of the sheet, and stops one inset above it. */
+    static ScrollView scroll(LinearLayout page, View list) {
+        page.setClipChildren(true);
+        page.setPadding(page.getPaddingLeft(), page.getPaddingTop(), page.getPaddingRight(), 0);
+        list.setPadding(list.getPaddingLeft(), list.getPaddingTop(), list.getPaddingRight(), px(page, PAD));
+        int peek = px(page, ROW_H / 2f);
+        ScrollView sv = new ScrollView(page.getContext()) {
+            // Keep part of the next row in view, as reveal() does.
+            @Override protected int computeScrollDeltaToGetChildRectOnScreen(Rect rect) {
+                rect.top -= peek;
+                rect.bottom += peek;
+                return super.computeScrollDeltaToGetChildRectOnScreen(rect);
+            }
+        };
+        sv.setVerticalScrollBarEnabled(false);
+        sv.setOverScrollMode(View.OVER_SCROLL_NEVER);
+        // Only its rows take focus; the scroller itself would be an invisible stop.
+        sv.setFocusable(false);
+        sv.addView(list, new ScrollView.LayoutParams(-1, -2));
+        page.addView(sv, new LinearLayout.LayoutParams(-1, 0, 1));
+        return sv;
     }
 
     /** Title bar and one-line caption, added straight to the page. The caption
@@ -88,7 +115,7 @@ final class SheetUi {
         LinearLayout row = new LinearLayout(c);
         row.setGravity(Gravity.CENTER_VERTICAL);
         row.setMinimumHeight(NativeTheme.px(c, ROW_H));
-        int side = NativeTheme.px(c, 16), top = NativeTheme.px(c, 9);
+        int side = NativeTheme.px(c, PLATE_PAD), top = NativeTheme.px(c, 9);
         row.setPadding(side, top, side, top);
         if (icon != 0) {
             LinearLayout.LayoutParams il = new LinearLayout.LayoutParams(NativeTheme.px(c, 24), NativeTheme.px(c, 24));

@@ -155,7 +155,7 @@ final class GlassRemotePanel {
         LinearLayout row=new LinearLayout(c);row.setGravity(Gravity.CENTER_VERTICAL);
         ImageView qr=new ImageView(c);qr.setImageBitmap(image);qr.setScaleType(ImageView.ScaleType.CENTER);
         android.graphics.drawable.GradientDrawable card=new android.graphics.drawable.GradientDrawable();
-        card.setColor(Color.WHITE);card.setCornerRadius(NativeTheme.px(c,NativeTheme.R_CARD));qr.setBackground(card);
+        card.setColor(Color.WHITE);card.setCornerRadius(NativeTheme.px(c,NativeTheme.R_ROW));qr.setBackground(card);
         qr.setContentDescription("QR code for the phone remote");
         row.addView(qr,new LinearLayout.LayoutParams(NativeTheme.px(c,QR_CARD),NativeTheme.px(c,QR_CARD)));
         LinearLayout words=new LinearLayout(c);words.setOrientation(LinearLayout.VERTICAL);

@@ -14,7 +14,6 @@ import android.view.accessibility.AccessibilityManager;
 import android.widget.FrameLayout;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
-import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
 import java.util.ArrayList;
@@ -297,7 +296,7 @@ final class ControlCenterPanel extends FrameLayout {
         lastAnnounced=headline;
 
         LinearLayout status=new LinearLayout(c);status.setOrientation(LinearLayout.VERTICAL);
-        status.setPadding(px(18),px(18),px(18),px(18));NativeTheme.setRow(status,false,NativeTheme.R_CARD);
+        int pad=px(SheetUi.PLATE_PAD);status.setPadding(pad,pad,pad,pad);NativeTheme.setRow(status,false,NativeTheme.R_ROW);
         LinearLayout top=new LinearLayout(c);top.setGravity(Gravity.CENTER_VERTICAL);
         top.addView(new SheetUi.Dot(c,airColor(s)),new LinearLayout.LayoutParams(px(12),px(12)));
         LinearLayout.LayoutParams sp=new LinearLayout.LayoutParams(-2,-2);sp.setMarginStart(px(10));
@@ -384,12 +383,8 @@ final class ControlCenterPanel extends FrameLayout {
         if ("appearance".equals(key)) back.setOnClickListener(v -> {
             if (!host.backFromAppearance()) backToControls();
         });
-        ScrollView scroll=new ScrollView(getContext());scroll.setFillViewport(false);scroll.setClipToPadding(false);scroll.setVerticalScrollBarEnabled(false);
-        // Only its rows take focus; the scroller itself would be an invisible stop.
-        scroll.setFocusable(false);
         if(content.getParent() instanceof ViewGroup)((ViewGroup)content.getParent()).removeView(content);
-        scroll.addView(content,new ScrollView.LayoutParams(-1,-2));
-        detail.addView(scroll,new LinearLayout.LayoutParams(-1,0,1));
+        SheetUi.scroll(detail,content);
         if("appearance".equals(key)){content.setFocusable(true);content.setFocusableInTouchMode(true);}
         card.addView(detail,new FrameLayout.LayoutParams(-1,-1));
         controls.setDescendantFocusability(ViewGroup.FOCUS_BLOCK_DESCENDANTS);
@@ -513,7 +508,6 @@ final class ControlCenterPanel extends FrameLayout {
         card=NativeTheme.sheet(getContext());card.setOnClickListener(v->{});
         if(isVisible())GlassBackdrop.attach(card);
         addView(card,NativeTheme.sheetParams(getContext()));
-        // inset() leaves children unclipped: focus grows tiles into the gutters.
         controls=new LinearLayout(getContext());SheetUi.inset(controls);
         card.addView(controls,new FrameLayout.LayoutParams(-1,-1));
         mainHeader=new SheetUi.Header(controls,"Control Center",host.deviceName(),false);
@@ -540,7 +534,7 @@ final class ControlCenterPanel extends FrameLayout {
             track(picture);
             LinearLayout footer = new LinearLayout(getContext());
             LinearLayout.LayoutParams pictureParams = new LinearLayout.LayoutParams(0, -1, 1);
-            pictureParams.setMarginEnd(px(TILE_GAP));
+            pictureParams.setMarginEnd(px(SheetUi.GAP));
             footer.addView(picture, pictureParams);
             footer.addView(settings, new LinearLayout.LayoutParams(0, -1, 1));
             controls.addView(footer, new LinearLayout.LayoutParams(-1, -2));
@@ -550,15 +544,13 @@ final class ControlCenterPanel extends FrameLayout {
             groups.add(Arrays.asList(settings));
         }
     }
-    private static final int TILE_GAP=12;
     /** Tile rows share the height the header and System settings leave over, so
      *  the sheet is always filled evenly. */
     private void addTiles(View a,View b){
         LinearLayout line=new LinearLayout(getContext());
-        line.setClipChildren(false);line.setClipToPadding(false);
-        LinearLayout.LayoutParams ap=new LinearLayout.LayoutParams(0,-1,1);ap.setMarginEnd(px(TILE_GAP));
+        LinearLayout.LayoutParams ap=new LinearLayout.LayoutParams(0,-1,1);ap.setMarginEnd(px(SheetUi.GAP));
         line.addView(a,ap);line.addView(b,new LinearLayout.LayoutParams(0,-1,1));
-        LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-1,0,1);lp.bottomMargin=px(TILE_GAP);
+        LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-1,0,1);lp.bottomMargin=px(SheetUi.GAP);
         controls.addView(line,lp);groups.add(Arrays.asList(a,b));
     }
     /** Large Control Center tile: icon and status dot on top, title and live
@@ -568,8 +560,8 @@ final class ControlCenterPanel extends FrameLayout {
         LinearLayout t=new LinearLayout(c);t.setOrientation(LinearLayout.VERTICAL);
         // Large system text needs the room for a two-line title.
         boolean largeText=c.getResources().getConfiguration().fontScale>1.15f;
-        int pad=px(largeText?14:18), glyph=px(largeText?22:28);
-        t.setPadding(px(18),pad,px(16),pad);
+        int side=px(SheetUi.PLATE_PAD), pad=px(largeText?12:SheetUi.PLATE_PAD), glyph=px(largeText?22:28);
+        t.setPadding(side,pad,side,pad);
         t.setFocusable(true);t.setFocusableInTouchMode(true);t.setClickable(true);t.setTag(key);
         t.setContentDescription(title+", "+status);
         LinearLayout top=new LinearLayout(c);top.setGravity(Gravity.CENTER_VERTICAL);
@@ -583,13 +575,10 @@ final class ControlCenterPanel extends FrameLayout {
         titleView.setMaxLines(2);titleView.setEllipsize(TextUtils.TruncateAt.END);t.addView(titleView);
         TextView sub=SheetUi.text(c,status,NativeTheme.CAPTION,true);sub.setSingleLine(true);sub.setEllipsize(TextUtils.TruncateAt.END);
         tileParts.put(key,new View[]{titleView,sub,dotView,t});
-        LinearLayout.LayoutParams sl=new LinearLayout.LayoutParams(-1,-2);sl.topMargin=px(4);t.addView(sub,sl);
-        NativeTheme.setRow(t,false,NativeTheme.R_CARD);
+        LinearLayout.LayoutParams sl=new LinearLayout.LayoutParams(-1,-2);sl.topMargin=px(3);t.addView(sub,sl);
+        NativeTheme.setRow(t,false,NativeTheme.R_ROW);
         t.setOnClickListener(v->{v.requestFocus();focusKey=key;action.run();});
-        t.setOnFocusChangeListener((v,f)->{
-            if(f)focusKey=key;NativeTheme.setRow(t,f,NativeTheme.R_CARD);SheetUi.tint(t,f);
-            t.animate().scaleX(f?1.03f:1f).scaleY(f?1.03f:1f).setDuration(120).start();
-        });
+        t.setOnFocusChangeListener((v,f)->{if(f)focusKey=key;SheetUi.select(t,f);});
         actions.add(t);return t;
     }
     /** Make the shared title bar this page's Back button. */
