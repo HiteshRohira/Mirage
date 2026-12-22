@@ -322,8 +322,11 @@ class AirPlayService : LifecycleService(), RaopCallbackHandler, LogListener {
     fun ensureHealthy() {
         when {
             _serverState.value != ServerState.RUNNING -> _startServer(ensureServiceStarted = true)
-            _connectionCount.value == 0 && advertisingFailed() -> {
-                log("Advertisement refused; restarting")
+            // mDNS can also never answer at all, which used to leave the TV
+            // missing from every iPhone's list until the next restart.
+            _connectionCount.value == 0 && (advertisingFailed() || (!isAdvertised() &&
+                SystemClock.elapsedRealtime() - _startedAt > ADVERTISE_TIMEOUT_MS)) -> {
+                log("Advertisement ${if (advertisingFailed()) "refused" else "unanswered"}; restarting")
                 _restartServer()
             }
             else -> nsdManager?.ensureMulticastLock()
@@ -484,7 +487,10 @@ class AirPlayService : LifecycleService(), RaopCallbackHandler, LogListener {
             _endVideoPlayback("AirPlay Video failed: $reason")
         }
         airPlayVideoPlayer.onPlaybackInfo = { snapshot ->
-            if (nativeHandle != 0L) {
+            // -1 means "finished". From the video before this one it would end
+            // the new video at the sender's next poll.
+            val stale = snapshot.duration < 0f && _videoPlaybackActive.value
+            if (nativeHandle != 0L && !stale) {
                 NativeBridge.nativeUpdatePlaybackInfo(nativeHandle, snapshot.position, snapshot.duration, snapshot.rate, snapshot.ready, !snapshot.playWhenReady)
             }
             if (_videoPlaybackActive.value) {
@@ -645,7 +651,10 @@ class AirPlayService : LifecycleService(), RaopCallbackHandler, LogListener {
         _serverState.value = ServerState.RUNNING
         _startedAt = SystemClock.elapsedRealtime()
         if (ensureServiceStarted) {
-            ContextCompat.startForegroundService(this, Intent(this, AirPlayService::class.java))
+            // With the action: if this instance is being destroyed, a new one
+            // gets the intent and must go to the foreground or be killed.
+            ContextCompat.startForegroundService(this,
+                Intent(this, AirPlayService::class.java).setAction(ACTION_START_SERVER))
         }
         promoteToForeground()
         log("Server started on port $port")
@@ -840,6 +849,7 @@ class AirPlayService : LifecycleService(), RaopCallbackHandler, LogListener {
     }
 
     override fun onVideoPlay(location: String, startPositionSeconds: Float) {
+        _playerShown = false
         _showPlayerOnce()
         _videoLocation.value = location
         _videoPlaySeq.value++
@@ -1031,6 +1041,7 @@ class AirPlayService : LifecycleService(), RaopCallbackHandler, LogListener {
     }
 
     override fun onDisplayPin(pin: String) {
+        if (_lastPin != pin) _playerShown = false
         _showPlayerOnce()
         if (_lastPin == pin) return
         _lastPin = pin
@@ -1094,12 +1105,16 @@ class AirPlayService : LifecycleService(), RaopCallbackHandler, LogListener {
     }
 
     override fun onMirrorRunning(running: Boolean) {
-        if (running) _showPlayerOnce()
+        if (running) { _playerShown = false; _showPlayerOnce() }
         if (running) videoRenderer.startSession() else {
             videoRenderer.stopSession()
             _mirroringActive.value = false
         }
-        _setAudioOnly(!running)
+        // Sound may go on after the picture stops, but only while a sender is
+        // there: when a phone vanishes, UxPlay reports the connection gone
+        // before it stops the mirror thread, and this would start an audio
+        // session that nothing ever ends.
+        _setAudioOnly(!running && _connectionCount.value > 0)
     }
 
     private fun _setAudioOnly(audioOnly: Boolean) {
@@ -1334,8 +1349,9 @@ class AirPlayService : LifecycleService(), RaopCallbackHandler, LogListener {
 
     // Senders open throwaway connections (e.g. while an iPhone lists
     // receivers), so the player appears only once a real session starts:
-    // mirroring, video, music or a PIN prompt. Once per connection, so Back
-    // during music is respected for the rest of that session.
+    // mirroring, video, music or a PIN prompt. Music opens it once per
+    // connection, so Back during music is respected for the rest of that
+    // session; mirroring and video always need the screen.
     @Volatile private var _playerShown = false
 
     private fun _showPlayerOnce() {
@@ -1393,6 +1409,7 @@ class AirPlayService : LifecycleService(), RaopCallbackHandler, LogListener {
         const val ACTION_SHOW_PLAYER = "io.github.jqssun.airplay.SHOW_PLAYER"
         private const val NETWORK_RESTART_DEBOUNCE_MS = 1_500L
         private const val INITIAL_NETWORK_GRACE_MS = 3_000L
+        private const val ADVERTISE_TIMEOUT_MS = 45_000L
 
         /** The running service, for same-process hosts (status, player UI). */
         @Volatile @JvmStatic var instance: AirPlayService? = null

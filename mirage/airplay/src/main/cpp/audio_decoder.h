@@ -129,6 +129,8 @@ public:
     virtual ~Decoder() = default;
     // called on RAOP receive thread; returns false = non-critical decode error
     virtual bool decode(const uint8_t *data, size_t len, int64_t ptsNs) = 0;
+    // true once it can never decode again: replace it
+    virtual bool failed() const { return false; }
 };
 
 // 24-byte ALACSpecificConfig "magic cookie" (big-endian)
@@ -223,7 +225,10 @@ public:
 
     bool decode(const uint8_t *data, size_t len, int64_t ptsNs) override {
         ssize_t ii = AMediaCodec_dequeueInputBuffer(mCodec, 5000);
-        if (ii < 0) return false;
+        if (ii < 0) {
+            if (ii != AMEDIACODEC_INFO_TRY_AGAIN_LATER) mFailed.store(true, std::memory_order_relaxed);
+            return false;
+        }
         size_t cap = 0;
         uint8_t *in = AMediaCodec_getInputBuffer(mCodec, (size_t)ii, &cap);
         if (!in) return false;
@@ -235,6 +240,8 @@ public:
                    AMEDIA_OK && n == len;
     }
 
+    bool failed() const override { return mFailed.load(std::memory_order_relaxed); }
+
 private:
     static constexpr int64_t DRAIN_TIMEOUT_US = 20000;
 
@@ -242,7 +249,14 @@ private:
         AMediaCodecBufferInfo info;
         while (mDrainRun.load(std::memory_order_relaxed)) {
             ssize_t oi = AMediaCodec_dequeueOutputBuffer(mCodec, &info, DRAIN_TIMEOUT_US);
-            if (oi < 0) continue;  // timeout / format / buffers changed
+            if (oi == AMEDIACODEC_INFO_TRY_AGAIN_LATER || oi == AMEDIACODEC_INFO_OUTPUT_FORMAT_CHANGED ||
+                oi == AMEDIACODEC_INFO_OUTPUT_BUFFERS_CHANGED) continue;
+            if (oi < 0) {
+                // the media service died or took the codec back (a TV short of memory
+                // does both); every later call fails at once, so do not spin here
+                mFailed.store(true, std::memory_order_relaxed);
+                return;
+            }
             size_t osz = 0;
             uint8_t *out = AMediaCodec_getOutputBuffer(mCodec, (size_t)oi, &osz);
             if (out && info.size > 0) {
@@ -264,6 +278,7 @@ private:
     LatencyProbe mProbe;
     std::thread mDrainThread;
     std::atomic<bool> mDrainRun{false};
+    std::atomic<bool> mFailed{false};
 };
 
 static inline void installFfmpegLogcat() {

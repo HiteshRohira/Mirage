@@ -10,6 +10,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/resource.h>
 #include <sys/socket.h>
 #include <sys/time.h>
 #include <time.h>
@@ -183,6 +184,24 @@ int main(void) {
     CHECK(closed_by_server(url), "16 KB URL was not rejected");
     close(url);
     CHECK(request_ok(port), "server unhealthy after malformed input");
+
+    /* Failing to accept one caller must not end the server (patch 0031). */
+    {
+        int late = socket(AF_INET, SOCK_STREAM, 0), held[1024], n = 0;
+        struct rlimit old, low;
+        usleep(100000);  /* let the server close the connection before this one */
+        getrlimit(RLIMIT_NOFILE, &old);
+        low = old; low.rlim_cur = 128;
+        setrlimit(RLIMIT_NOFILE, &low);
+        while (n < 1024 && (held[n] = dup(late)) >= 0) n++;
+        struct sockaddr_in a = { .sin_family = AF_INET, .sin_port = htons(port), .sin_addr.s_addr = htonl(INADDR_LOOPBACK) };
+        CHECK(!connect(late, (struct sockaddr *) &a, sizeof(a)), "connect while out of descriptors");
+        usleep(300000);
+        while (n > 0) close(held[--n]);
+        setrlimit(RLIMIT_NOFILE, &old);
+        close(late);
+        CHECK(request_ok(port), "server stopped listening after one failed accept");
+    }
 
     /* 5. Many short connections in a row (stress). */
     int ok = 0;

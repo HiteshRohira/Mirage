@@ -98,25 +98,31 @@ class VideoRenderer(ctx: Context) {
         displaySurface = surface
         // a first keyframe may be waiting for this surface to start the codec on it
         lock.notifyAll()
-        val c = codec
-        if (c != null) {
-            try {
-                c.setOutputSurface(surface)
-                direct = true
-                outSurface = surface
-                pipeline.setDisplaySurface(null)
-                return@synchronized
-            } catch (e: Exception) {
-                Log.w(TAG, "setOutputSurface to display failed; keeping GL pipeline", e)
-            }
+        // With no codec yet the next one starts right on this surface. GL must
+        // not take it first: that left every later decoder unable to start,
+        // which is a black screen until the receiver is restarted.
+        val c = codec ?: return@synchronized
+        _showOnDisplay(c, surface)
+    }
+
+    /** Points the running codec at [display]; if it cannot switch, GL copies there. */
+    private fun _showOnDisplay(c: MediaCodec, display: Surface) {
+        pipeline.releaseDisplay()
+        try {
+            c.setOutputSurface(display)
+            direct = true
+            outSurface = display
+        } catch (e: Exception) {
+            Log.w(TAG, "setOutputSurface to display failed; keeping GL pipeline", e)
+            pipeline.setDisplaySurface(display)
         }
-        pipeline.setDisplaySurface(surface)
     }
 
     fun clearSurface(surface: Surface) = synchronized(lock) {
         if (displaySurface !== surface) return@synchronized
         displaySurface = null
-        pipeline.setDisplaySurface(null)
+        // the surface is destroyed as soon as this returns
+        pipeline.releaseDisplay()
         val c = codec ?: return@synchronized
         if (!direct) return@synchronized
         // The display is going away: park the decoder on the pipeline surface.
@@ -261,6 +267,7 @@ class VideoRenderer(ctx: Context) {
                 pipeline.inputSurface ?: return false
             }
             wasDirect = target === display
+            if (wasDirect) pipeline.releaseDisplay()
             gen = ++startGeneration
         }
         // Creating and configuring a decoder takes ~0.5 s on slower TVs. Do it
@@ -300,8 +307,7 @@ class VideoRenderer(ctx: Context) {
         val display = displaySurface
         try {
             if (display != null && display.isValid && outSurface !== display) {
-                c.setOutputSurface(display); outSurface = display; direct = true
-                pipeline.setDisplaySurface(null)
+                _showOnDisplay(c, display)
             } else if ((display == null || !display.isValid) && direct) {
                 pipeline.start()
                 pipeline.setVideoSize(videoWidth, videoHeight)

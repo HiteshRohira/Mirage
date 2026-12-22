@@ -148,7 +148,7 @@ public class NativeBridgeSmokeTest {
         }
     }
 
-    private static final class Callbacks implements RaopCallbackHandler, LogListener {
+    static class Callbacks implements RaopCallbackHandler, LogListener {
         public byte[] obtainVideoBuffer(int size) { return new byte[size]; }
         public void onVideoData(byte[] d, int n, long t, boolean h) {}
         public void onAudioFormat(int ct, int spf, boolean screen) {}

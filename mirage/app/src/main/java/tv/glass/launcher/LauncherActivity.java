@@ -3907,7 +3907,7 @@ public class LauncherActivity extends Activity {
      *  pairing screen is reached via CONNECT_INPUT instead. Some ROMs alias the
      *  Bluetooth action onto the main Settings activity, so it only counts when
      *  it resolves somewhere other than plain Settings. */
-    private static final String ACTION_TV_CONNECT_INPUT =
+    static final String ACTION_TV_CONNECT_INPUT =
             "com.google.android.intent.action.CONNECT_INPUT";
 
     private void openBtSettings() {
@@ -4096,7 +4096,9 @@ public class LauncherActivity extends Activity {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU)
                 f.addAction(android.bluetooth.BluetoothLeAudio.ACTION_LE_AUDIO_CONNECTION_STATE_CHANGED);
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU)
-                registerReceiver(btReceiver, f, Context.RECEIVER_NOT_EXPORTED);
+                // Exported: Bluetooth runs under its own user, and Android 13+
+                // drops its messages otherwise. Only the system can send these.
+                registerReceiver(btReceiver, f, Context.RECEIVER_EXPORTED);
             else
                 registerReceiver(btReceiver, f);
         } catch (SecurityException | IllegalStateException e) {
@@ -4111,14 +4113,23 @@ public class LauncherActivity extends Activity {
         btReceiver = null;
     }
 
-    private void postBtRefresh() { uiHandler.post(this::refreshBtState); }
+    private final Runnable btRefresh = this::refreshBtState;
+    /** One Bluetooth change arrives as several messages; read the state once. */
+    private void postBtRefresh() {
+        uiHandler.removeCallbacks(btRefresh);
+        uiHandler.post(btRefresh);
+    }
 
     /** Recompute BT power + connection state; repaint the pill only on a change. */
     private void refreshBtState() {
         if (!hasBluetooth) return;
         boolean on = isBtOn();
         boolean conn = on && isBtDeviceConnected();
-        bluetoothSummaryCache=readBluetoothTileSummary();
+        String summary = readBluetoothTileSummary();
+        if (!summary.equals(bluetoothSummaryCache)) {
+            bluetoothSummaryCache = summary;
+            if (controlCenter != null) controlCenter.refresh();
+        }
         if (on != btOn || conn != btConnected) {
             btOn = on;
             btConnected = conn;

@@ -74,8 +74,14 @@ class NsdServiceManager(private val ctx: Context, private val onChange: () -> Un
                 Log.e(TAG, "${s.type} unregister failed: $code")
             }
         }
-        nsdManager.registerService(info, NsdManager.PROTOCOL_DNS_SD, listener)
-        registrations += listener
+        try {
+            nsdManager.registerService(info, NsdManager.PROTOCOL_DNS_SD, listener)
+            registrations += listener
+        } catch (e: RuntimeException) {
+            // e.g. too many requests; retried like a refusal instead of crashing
+            Log.e(TAG, "${s.type} registration refused", e)
+            failed += s.type; onChange()
+        }
     }
 
     fun release() {

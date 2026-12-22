@@ -82,7 +82,11 @@ final class BluetoothPanel {
     private static final int ACT_DEVICE_SETTINGS = 7;
     private static final int ACT_OPEN_SETTINGS = 8;
 
-    private static final long AUDIO_TIMEOUT_MS = 20_000L;
+    /** BluetoothProfile.HID_HOST (hidden), used by remotes and keyboards. */
+    private static final int HID_HOST = 4;
+    /** Android itself gives an audio connection 30 s; giving up sooner reported
+     *  a failure for speakers that then connected. */
+    private static final long AUDIO_TIMEOUT_MS = 32_000L;
     private static final String UUID_A2DP_SINK = "0000110b-0000-1000-8000-00805f9b34fb";
 
     private static final class Row {
@@ -131,7 +135,14 @@ final class BluetoothPanel {
     private final LinkedHashMap<String, BluetoothDevice> found = new LinkedHashMap<>();
     private final Set<String> aclConnected = new HashSet<>();
     private final Map<Integer, BluetoothProfile> proxies = new HashMap<>();
+    /** Every proxy handed to us, also while its service is down: each one stays
+     *  registered with Android until it is closed. */
+    private final Map<Integer, BluetoothProfile> openedProxies = new HashMap<>();
+    /** Profiles asked for; Android rebinds these itself after a Bluetooth crash. */
+    private final Set<Integer> requestedProxies = new HashSet<>();
     private final Map<String, Integer> pendingAudio = new HashMap<>();
+    /** Which profile each pending change is about; the others report too. */
+    private final Map<String, Integer> pendingProfile = new HashMap<>();
     private final Map<String, Runnable> audioTimeouts = new HashMap<>();
     private final Map<String, Long> performanceAudioStarts =
             io.github.jqssun.airplay.diagnostics.PerfTrace.ENABLED ? new HashMap<>() : null;
@@ -688,22 +699,40 @@ final class BluetoothPanel {
         if (pendingAudio.containsKey(addr)) return;
         final BluetoothProfile profile=controlProfile(d);
         final boolean connect = profileState(profile,d) != BluetoothProfile.STATE_CONNECTED;
+        // A scan still running, ours or the system pairing screen's, takes the
+        // radio time the connection needs.
+        if (connect) cancelScan();
         long performanceStart=io.github.jqssun.airplay.diagnostics.PerfTrace.begin();
         if (!invokeProfile(profile, connect, d)) {
             io.github.jqssun.airplay.diagnostics.PerfTrace.end(connect?"bluetooth_connect_rejected":"bluetooth_disconnect_rejected",performanceStart,0,1);
-            host.toast(activity.getString(connect ? R.string.toast_bt_connect_failed
-                    : R.string.toast_bt_disconnect_failed, nameOf(d)));
+            // Remotes and keyboards connect themselves; Android rarely lets an
+            // app do it, so say what works.
+            host.toast(activity.getString(!connect ? R.string.toast_bt_disconnect_failed
+                    : isInputDevice(d) ? R.string.bt_detail_press_button
+                    : R.string.toast_bt_connect_failed, nameOf(d)));
             return;
+        }
+        // A speaker that also takes calls is linked twice. Dropping only its
+        // sound left it "Connected", and the next press connected it again.
+        if (!connect) for (BluetoothProfile other : new ArrayList<>(proxies.values())) {
+            if (other != profile && profileState(other, d) == BluetoothProfile.STATE_CONNECTED)
+                invokeProfile(other, false, d);
         }
         final int target = connect ? BluetoothProfile.STATE_CONNECTED
                 : BluetoothProfile.STATE_DISCONNECTED;
         pendingAudio.put(addr, target);
+        for (Map.Entry<Integer, BluetoothProfile> e : proxies.entrySet()) {
+            if (e.getValue() == profile) pendingProfile.put(addr, e.getKey());
+        }
         if(performanceAudioStarts!=null)performanceAudioStarts.put(addr,performanceStart);
         Runnable timeout = () -> {
             finishAudioMeasurement(addr,"timeout",2);
             audioTimeouts.remove(addr);
+            Integer id = pendingProfile.remove(addr);
+            // Bluetooth may have restarted meanwhile and handed out a new proxy.
+            BluetoothProfile current = id == null ? profile : proxies.get(id);
             if (pendingAudio.remove(addr) == null || !isVisible()) return;
-            if (profileState(profile,d) != target) {
+            if (profileState(current,d) != target) {
                 host.toast(activity.getString(connect ? R.string.toast_bt_connect_failed
                         : R.string.toast_bt_disconnect_failed, nameOf(d)));
             }
@@ -715,11 +744,15 @@ final class BluetoothPanel {
         rebuild();
     }
 
-    private void onA2dpState(BluetoothDevice d, int state, int prev) {
+    private void onProfileState(int profile, BluetoothDevice d, int state, int prev) {
         if (d == null) return;
         String addr = d.getAddress();
         Integer target = pendingAudio.get(addr);
         if (target == null) return;
+        // A headset profile failing says nothing about the speaker connection
+        // still being set up next to it.
+        Integer waitingFor = pendingProfile.get(addr);
+        if (waitingFor != null && waitingFor != profile) return;
         if (state == target) {
             finishAudioMeasurement(addr,"confirmed",0);
             clearPendingAudio(addr);
@@ -735,6 +768,7 @@ final class BluetoothPanel {
     private void clearPendingAudio(String addr) {
         finishAudioMeasurement(addr,"canceled",3);
         pendingAudio.remove(addr);
+        pendingProfile.remove(addr);
         Runnable t = audioTimeouts.remove(addr);
         if (t != null) handler.removeCallbacks(t);
     }
@@ -748,7 +782,10 @@ final class BluetoothPanel {
             try {
                 BluetoothDevice d = a.getRemoteDevice(addr);
                 Integer target = pendingAudio.get(addr);
-                if (target != null && profileState(controlProfile(d), d) == target) {
+                Integer id = pendingProfile.get(addr);
+                BluetoothProfile profile = id == null ? controlProfile(d) : proxies.get(id);
+                // No proxy means Bluetooth is restarting, not that it is disconnected.
+                if (target != null && profile != null && profileState(profile, d) == target) {
                     finishAudioMeasurement(addr,"observed_after_reopen",0);clearPendingAudio(addr);
                 }
             } catch (RuntimeException e) { clearPendingAudio(addr); }
@@ -761,6 +798,7 @@ final class BluetoothPanel {
         for (Runnable t : audioTimeouts.values()) handler.removeCallbacks(t);
         audioTimeouts.clear();
         pendingAudio.clear();
+        pendingProfile.clear();
     }
 
     private void finishAudioMeasurement(String addr,String outcome,int result){
@@ -828,17 +866,22 @@ final class BluetoothPanel {
     private void stopDiscovery() {
         if (!discovering) return;
         discovering = false;
+        cancelScan();
+    }
+
+    private void cancelScan() {
         BluetoothAdapter a = adapter();
         if (a == null) return;
         try {
-            a.cancelDiscovery();
+            if (a.isDiscovering()) a.cancelDiscovery();
         } catch (SecurityException ignored) {
         }
     }
 
     private void pair(BluetoothDevice d) {
         if (d == null || pairing != null) return;
-        stopDiscovery();
+        discovering = false;
+        cancelScan();
         failedPairs.remove(d.getAddress());
         boolean ok;
         try {
@@ -854,7 +897,7 @@ final class BluetoothPanel {
     // ── Broadcasts and profile proxies ──────────────────────────────────
 
     private void register() {
-        if (receiver != null) return;
+        if (receiver != null) { openProxies(); return; }
         receiver = new BroadcastReceiver() {
             @Override public void onReceive(Context ctx, Intent intent) {
                 onBroadcast(intent);
@@ -876,6 +919,7 @@ final class BluetoothPanel {
             activity.registerReceiver(receiver, f);
         } catch (RuntimeException e) {
             receiver = null;
+            return;
         }
         openProxies();
     }
@@ -890,8 +934,10 @@ final class BluetoothPanel {
         // closeProfileProxy can call onServiceDisconnected synchronously
         // (BluetoothHeadset does on Android 14), which removes from proxies.
         java.util.List<Map.Entry<Integer, BluetoothProfile>> open =
-                new java.util.ArrayList<>(proxies.entrySet());
+                new java.util.ArrayList<>(openedProxies.entrySet());
+        openedProxies.clear();
         proxies.clear();
+        requestedProxies.clear();
         aclConnected.clear();
         if (a == null) return;
         for (Map.Entry<Integer, BluetoothProfile> e : open) {
@@ -903,8 +949,8 @@ final class BluetoothPanel {
         BluetoothAdapter a = adapter();
         if (a == null || !hasConnectPermission()) return;
         int[] profiles = (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU)
-                ? new int[] { BluetoothProfile.A2DP, BluetoothProfile.HEADSET, BluetoothProfile.LE_AUDIO, 4 }
-                : new int[] { BluetoothProfile.A2DP, BluetoothProfile.HEADSET, 4 };
+                ? new int[] { BluetoothProfile.A2DP, BluetoothProfile.HEADSET, BluetoothProfile.LE_AUDIO, HID_HOST }
+                : new int[] { BluetoothProfile.A2DP, BluetoothProfile.HEADSET, HID_HOST };
         BluetoothProfile.ServiceListener l = new BluetoothProfile.ServiceListener() {
             @Override public void onServiceConnected(int profile, BluetoothProfile proxy) {
                 if (receiver == null) {
@@ -912,14 +958,18 @@ final class BluetoothPanel {
                     return;
                 }
                 proxies.put(profile, proxy);
+                openedProxies.put(profile, proxy);
                 if (isVisible() && !scanMode) rebuild();
             }
             @Override public void onServiceDisconnected(int profile) {
-                proxies.remove(profile);
+                if (proxies.remove(profile) != null && isVisible() && !scanMode) rebuild();
             }
         };
         for (int p : profiles) {
-            try { a.getProfileProxy(activity, l, p); } catch (RuntimeException ignored) { }
+            if (requestedProxies.contains(p)) continue;
+            try {
+                if (a.getProfileProxy(activity.getApplicationContext(), l, p)) requestedProxies.add(p);
+            } catch (RuntimeException ignored) { }
         }
     }
 
@@ -955,7 +1005,10 @@ final class BluetoothPanel {
             case "android.bluetooth.headset.profile.action.CONNECTION_STATE_CHANGED":
             case "android.bluetooth.input.profile.action.CONNECTION_STATE_CHANGED":
             case BluetoothA2dp.ACTION_CONNECTION_STATE_CHANGED:
-                onA2dpState(d, intent.getIntExtra(BluetoothProfile.EXTRA_STATE, -1),
+                onProfileState(act.equals(BluetoothA2dp.ACTION_CONNECTION_STATE_CHANGED)
+                        ? BluetoothProfile.A2DP
+                        : act.contains(".headset.") ? BluetoothProfile.HEADSET : HID_HOST,
+                        d, intent.getIntExtra(BluetoothProfile.EXTRA_STATE, -1),
                         intent.getIntExtra(BluetoothProfile.EXTRA_PREVIOUS_STATE, -1));
                 break;
             case BluetoothAdapter.ACTION_STATE_CHANGED:
@@ -964,13 +1017,17 @@ final class BluetoothPanel {
                     scanMode = false;
                     discovering = false;
                     detail = null;
+                    // Going off, or crashing, drops every link without telling
+                    // us one by one; keeping them showed "Connected" for good.
+                    aclConnected.clear();
+                    clearPendingAudio();
                 }
                 break;
             default:
                 break;
         }
-        host.refreshPill();
-        if(isVisible())rebuild();
+        // The launcher follows Bluetooth itself while this sheet is closed.
+        if(isVisible()){host.refreshPill();rebuild();}
     }
 
     private void onBondChanged(BluetoothDevice d, int state) {
@@ -1025,7 +1082,7 @@ final class BluetoothPanel {
     }
 
     private BluetoothProfile controlProfile(BluetoothDevice device) {
-        if(isInputDevice(device))return proxies.get(4); // HID host, used by remotes and keyboards.
+        if(isInputDevice(device))return proxies.get(HID_HOST);
         BluetoothProfile audio=proxies.get(BluetoothProfile.A2DP);
         if(isAudioSink(device)||profileState(audio,device)==BluetoothProfile.STATE_CONNECTED)return audio;
         for(BluetoothProfile profile:proxies.values())if(profileState(profile,device)==BluetoothProfile.STATE_CONNECTED)return profile;

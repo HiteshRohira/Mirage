@@ -308,7 +308,12 @@ public final class AirPlayMonitorService extends Service {
         publish(svc);
         if (alert && status.inUse()) showBanner();
         if (status.state() == AirPlayStatus.State.READY) hideBanner();
-        if (on && status.state() != AirPlayStatus.State.READY) handler.postDelayed(retry, RETRY_MS);
+        // Also after a first miss, which still shows as ready: the next timed
+        // check is two minutes away, and the iPhone cannot see the TV until then.
+        if (on && !advertised) {
+            handler.removeCallbacks(retry);
+            handler.postDelayed(retry, RETRY_MS);
+        }
     }
 
     // ── Keep-alive ────────────────────────────────────────────────────────

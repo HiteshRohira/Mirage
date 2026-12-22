@@ -87,7 +87,7 @@ struct AudioEngine {
     bool start() {
         std::lock_guard<std::mutex> lk(mRebuildLock);
         mRunning = true;
-        if (mOutput && !mOutputActive) {
+        if (mOutput && (!mOutputActive || !mOutput->hasStream())) {
             mTimeline->flushAndReprime();
             mOutputActive = mOutput->start();
         }
@@ -163,12 +163,21 @@ struct AudioEngine {
         const CodecFormat wantConfig = ci >= 0 ? mQueued[ci].load(std::memory_order_acquire) : CodecFormat{};
         // transient codec-service failure does not mute entire session
         const bool changed = ct != mDecoder.ct || wantConfig != mDecoder.format;
+        if (!changed && mDecoder.decoder && mDecoder.decoder->failed()) {
+            // a codec that fails again right after being replaced: decode in software
+            const int64_t now = monoNs();
+            mPreferSw = mPreferSw || (mFailedAtNs && now - mFailedAtNs < CODEC_REPEAT_NS);
+            mFailedAtNs = now;
+            mLog->error("Audio decoder lost; restarting it%s", mPreferSw ? " in software" : "");
+            mDecoder.decoder.reset();
+            mRetryAtNs = 0;
+        }
         if (changed || (!mDecoder.decoder && monoNs() >= mRetryAtNs)) {
             mDecoder = {}; // release old decoder first to free resources
             mDecoder = {ct, wantConfig,
                         makeDecoder(ct, wantConfig.spf, mSampleRate, mChannels, *mTimeline,
                                     mDecLatency, *mLog,
-                                    ct == CT_ALAC ? mApplied->forceSwAlac : mApplied->forceSwAac,
+                                    mPreferSw || (ct == CT_ALAC ? mApplied->forceSwAlac : mApplied->forceSwAac),
                                     mApplied->realtimePriority, mApplied->lowLatency)};
             mRetryAtNs = mDecoder.decoder ? 0 : monoNs() + DECODER_RETRY_NS;
             // codec switch is definitely a discontinuity
@@ -225,6 +234,9 @@ private:
     CreatedDecoder mDecoder;
     static constexpr int64_t DECODER_RETRY_NS = 1'000'000'000LL;
     int64_t mRetryAtNs = 0;  // earliest retry of failed decoder
+    static constexpr int64_t CODEC_REPEAT_NS = 10'000'000'000LL;
+    int64_t mFailedAtNs = 0;  // last time a running codec was lost
+    bool mPreferSw = false;
 
     // wanted config per codec, keyed by ctIndex
     static constexpr int NUM_CT = 3;

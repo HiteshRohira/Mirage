@@ -1,0 +1,30 @@
+Subject: [PATCH] keep listening after transient socket errors
+
+One connection reset before accept(), or a signal during select(), ended the
+server thread: the TV stayed advertised while every connection was refused.
+
+--- a/lib/httpd.c
++++ b/lib/httpd.c
+@@ -326,7 +326,13 @@
+         int sock_err = SOCKET_GET_ERROR();
+         logger_log(httpd->logger, LOGGER_ERR, "httpd: error in accept: %d %s",
+                    sock_err, SOCKET_ERROR_STRING(sock_err));
+-        return -1;
++        /* Glass: only a broken listening socket is fatal. Everything else is
++         * about one caller (accept(2)), or about running short of resources. */
++        if (sock_err == EBADF || sock_err == EINVAL || sock_err == ENOTSOCK) return -1;
++        if (sock_err == EMFILE || sock_err == ENFILE || sock_err == ENOBUFS || sock_err == ENOMEM) {
++            usleep(100000);  /* the caller is still waiting: do not spin on it */
++        }
++        return 0;
+     }
+ 
+ #if defined(TCP_KEEPIDLE) && defined(TCP_KEEPINTVL) && defined(TCP_KEEPCNT)
+@@ -512,6 +518,7 @@
+             continue;
+         } else if (nfds_set == -1) {
+             int sock_err = SOCKET_GET_ERROR();
++            if (sock_err == EINTR) continue;
+             logger_log(httpd->logger, LOGGER_ERR,
+                        "httpd error in select: %d %s", sock_err, SOCKET_ERROR_STRING(sock_err));
+             break;

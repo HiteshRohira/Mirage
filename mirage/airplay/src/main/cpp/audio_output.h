@@ -3,8 +3,10 @@
 
 #include <oboe/Oboe.h>
 #include <atomic>
+#include <chrono>
 #include <memory>
 #include <mutex>
+#include <thread>
 
 #include "log_sink.h"
 #include "timeline_buffer.h"
@@ -81,13 +83,7 @@ public:
     bool start() {
         std::lock_guard<std::mutex> lk(mLock);
         mClosing.store(false);
-        if (!openLocked()) return false;
-        if (mStream->requestStart() != oboe::Result::OK) {
-            mStream->close();
-            mStream.reset();
-            return false;
-        }
-        return true;
+        return startLocked();
     }
 
     void stop() {
@@ -98,6 +94,12 @@ public:
             mStream->close();
             mStream.reset();
         }
+    }
+
+    // false once the device was lost and could not be reopened
+    bool hasStream() {
+        std::lock_guard<std::mutex> lk(mLock);
+        return mStream != nullptr;
     }
 
     void setClientGain(float g) { mCallbacks->setClientGain(g); }
@@ -118,13 +120,41 @@ public:
 private:
     friend class OboeCallbacks;
 
-    // oboe error thread, on device loss: reopen and restart unless tearing down
-    void reopenAfterError() {
-        std::lock_guard<std::mutex> lk(mLock);
-        if (mClosing.load()) return;
+    // oboe error thread, on device loss: reopen and restart unless tearing down.
+    // When a Bluetooth speaker drops, or Bluetooth itself crashes, Android needs a
+    // moment to move sound to the TV speakers and refuses new streams until then;
+    // trying only once left the rest of the session silent.
+    void reopenAfterError(const oboe::AudioStream *lost) {
+        for (int attempt = 0; attempt < REOPEN_ATTEMPTS; attempt++) {
+            if (attempt > 0) {  // not under mLock: stop() must never wait for this
+                std::this_thread::sleep_for(std::chrono::milliseconds(
+                        attempt < 4 ? 250 : 1000));
+            }
+            std::lock_guard<std::mutex> lk(mLock);
+            if (mClosing.load()) return;
+            // stopped and started again meanwhile: that stream is not ours to replace
+            if (mStream && mStream.get() != lost) return;
+            mStream.reset();
+            mTimeline->reprime();
+            if (startLocked()) {
+                if (attempt > 0) mLog->info("Oboe reopened after %d attempts", attempt + 1);
+                return;
+            }
+        }
+        mLog->error("Oboe could not be reopened");
+    }
+
+    bool startLocked() {  // caller holds mLock
+        if (!openLocked()) {
+            mStream.reset();
+            return false;
+        }
+        const oboe::Result r = mStream->requestStart();
+        if (r == oboe::Result::OK) return true;
+        mLog->error("Failed to start Oboe stream: %s", oboe::convertToText(r));
+        mStream->close();
         mStream.reset();
-        mTimeline->reprime();
-        if (openLocked()) mStream->requestStart();
+        return false;
     }
 
     bool openLocked() {  // caller holds mLock
@@ -174,6 +204,8 @@ private:
         return true;
     }
 
+    static constexpr int REOPEN_ATTEMPTS = 10;  // about 7 s
+
     const int mSampleRate;
     const int mChannels;
 
@@ -189,11 +221,11 @@ private:
     int32_t mLastXrun = 0;               // debug-poll thread only
 };
 
-inline void OboeCallbacks::onErrorAfterClose(oboe::AudioStream *, oboe::Result error) {
+inline void OboeCallbacks::onErrorAfterClose(oboe::AudioStream *stream, oboe::Result error) {
     // device disconnect (e.g. BT/headset change): oboe already closed the stream, ask
     // AudioOutput to reopen
     mLog->error("Oboe stream error: %s - reopening", oboe::convertToText(error));
-    if (auto owner = mOwner.lock()) owner->reopenAfterError();
+    if (auto owner = mOwner.lock()) owner->reopenAfterError(stream);
 }
 
 #endif  // AUDIO_OUTPUT_H

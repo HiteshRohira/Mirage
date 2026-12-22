@@ -65,9 +65,13 @@ public final class ControlCenterActivity extends Activity {
         });
         root.addView(controls); controls.show(null,"network");
     }
-    private void open(String action) {
-        try { startActivity(new Intent(action)); finish(); }
-        catch (RuntimeException e) { Toast.makeText(this,"This control is unavailable on this TV",Toast.LENGTH_SHORT).show(); }
+    /** Opens the first of these screens this TV has. */
+    private void open(String... actions) {
+        for (String action : actions) {
+            try { startActivity(new Intent(action)); finish(); return; }
+            catch (RuntimeException ignored) { }
+        }
+        Toast.makeText(this,"This control is unavailable on this TV",Toast.LENGTH_SHORT).show();
     }
     private void showBluetooth() {
         if (bluetooth==null) bluetooth=new BluetoothPanel(this,new BluetoothPanel.Host() {
@@ -78,8 +82,9 @@ public final class ControlCenterActivity extends Activity {
             public boolean isLetThroughKey(int code) { return deviceKey(code); }
             public void onPanelShown() { }
             public void onPanelHidden() { if(!isFinishing())controls.show(null,"bluetooth",false); }
-            public void openBtSettings() { open(Settings.ACTION_BLUETOOTH_SETTINGS); }
-            public void openBtPairing() { open("com.tcl.settings.action.BT_PAIR"); }
+            public void openBtSettings() { open(Settings.ACTION_BLUETOOTH_SETTINGS, LauncherActivity.ACTION_TV_CONNECT_INPUT, Settings.ACTION_SETTINGS); }
+            public void openBtPairing() { open("com.tcl.settings.action.BT_PAIR", LauncherActivity.ACTION_TV_CONNECT_INPUT,
+                    Settings.ACTION_BLUETOOTH_SETTINGS, Settings.ACTION_SETTINGS); }
             public void openSystemSettings() { open(Settings.ACTION_SETTINGS); }
             public boolean hasBtSettingsScreen() { return new Intent(Settings.ACTION_BLUETOOTH_SETTINGS).resolveActivity(getPackageManager())!=null; }
             public boolean hasDeviceSettingsScreen() { return false; }
