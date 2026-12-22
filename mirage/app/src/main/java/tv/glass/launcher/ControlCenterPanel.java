@@ -159,8 +159,9 @@ final class ControlCenterPanel extends FrameLayout {
             host.appearanceHeader(detailHeader);
         }
     }
-    void openAppearanceFromLauncherSettings() {
-        openAppearance();
+    void openAppearanceFromLauncherSettings() { openAppearanceFromLauncherSettings(true); }
+    void openAppearanceFromLauncherSettings(boolean animate) {
+        openAppearance(animate);
         if ("appearance".equals(detailKey)) settingsChild = "appearance";
     }
     private void openLauncherSettings() { openLauncherSettings(null); }

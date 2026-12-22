@@ -480,6 +480,8 @@ public class LauncherActivity extends Activity {
                     restoreToolbarHomeSelection();
                     if(ringView!=null)ringView.setVisibility(View.INVISIBLE);
                     setHomeUnderSheet(visible);
+                    // Closed by a click beside the sheet: still apply layout changes.
+                    if (!visible) hideSettingsPanel();
                 }
             });
             root.addView(controlCenter);
@@ -569,14 +571,6 @@ public class LauncherActivity extends Activity {
     private RingView           ringView;
     private FrameLayout        root;
     private Toast              currentToast;
-    /** Holds the predictive-back callback registered on Android 13+ so
-     *  {@link #onDestroy()} can unregister it explicitly. The callback is
-     *  the one source of BACK handling on devices that route gestures
-     *  through the platform's OnBackInvokedDispatcher (instead of via
-     *  {@link #dispatchKeyEvent} / {@link #onBackPressed}). It must mirror
-     *  the legacy back-priority chain: keymap overlay → context menu /
-     *  reorder mode → no-op (the launcher is HOME so it never finishes). */
-    private android.window.OnBackInvokedCallback backInvokedCallback;
 
     // Single Handler on the main looper — was previously two (uiHandler +
     // clockHandler). The clock runnable is the only "named" callback; we
@@ -2371,64 +2365,6 @@ public class LauncherActivity extends Activity {
         loadApps();
         prepareControlCenter();
         registerPkgReceiver();
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            // Predictive-back routes BACK gestures here INSTEAD of through
-            // dispatchKeyEvent / onBackPressed on supported devices. The
-            // callback must mirror the legacy back-priority chain so the
-            // user-visible behaviour stays identical regardless of which
-            // delivery path the platform chose.
-            backInvokedCallback = () -> {
-                // 0. Slideshow folder picker open → close it (top-most modal).
-                FrameLayout fp = folderPickerOverlay;
-                if (fp != null && fp.getVisibility() == View.VISIBLE) {
-                    hideFolderPicker();
-                    return;
-                }
-                // 1. Keymap overlay open → close it.
-                FrameLayout ko = keymapOverlay;
-                if (ko != null && ko.getVisibility() == View.VISIBLE) {
-                    if (keymapMode == KEYMAP_MODE_PICKER) { exitAppPicker();   return; }
-                    if (keymapMode == KEYMAP_MODE_HIDE)   { exitHideManager(); return; }
-                    hideKeymapOverlay();
-                    return;
-                }
-                // 2. Settings panel open → close it. Lower priority than
-                //    the keymap overlay because the keymap overlay can sit
-                //    on top of the settings panel (drilled in via "Manage
-                //    hidden apps" or "Button shortcuts"). hideKeymapOverlay
-                //    re-opens the settings panel automatically when
-                //    keymapOpenedFromSettings is set, so back-stack
-                //    behaviour matches user expectations.
-                FrameLayout sp = settingsOverlay;
-                if (sp != null && sp.getVisibility() == View.VISIBLE) {
-                    hideSettingsPanel();
-                    return;
-                }
-                if (btPanel != null && btPanel.isVisible()) {btPanel.handleKeyDown(KeyEvent.KEYCODE_BACK); return;}
-                if (controlCenter != null && controlCenter.isVisible()) {controlCenter.hide();return;}
-                // 3. Context menu / reorder mode open → exit it. The context
-                //    menu lives inside reorder mode in this design, so a
-                //    single exitReorderMode call hides both.
-                RecyclingShelfView s = shelf;
-                if (s != null && s.reorderMode) { s.exitReorderMode(false); return; }
-                // 3.5. App drawer open → exit its Move mode, else close it.
-                //      Lower priority than the overlays (which can sit on top
-                //      of the home screen) but it owns BACK whenever it is
-                //      visible. Mirrors the legacy key-event path handled by
-                //      the drawer cell's KEYCODE_BACK case.
-                AppDrawer dr = drawer;
-                if (dr != null && dr.getVisibility() == View.VISIBLE) {
-                    if (dr.reorderMode) dr.exitReorderMode(false);
-                    else                closeDrawer();
-                    return;
-                }
-                // 4. Otherwise no-op: the launcher is HOME — back from the
-                //    home screen should stay home.
-            };
-            getOnBackInvokedDispatcher().registerOnBackInvokedCallback(
-                    android.window.OnBackInvokedDispatcher.PRIORITY_DEFAULT,
-                    backInvokedCallback);
-        }
     }
 
     /** Pending saved scroll index — applied as soon as appList is populated.
@@ -2482,9 +2418,16 @@ public class LauncherActivity extends Activity {
         // screen. forceHide also clears the wallpaper blur and restores the
         // toolbar/clock chrome.
         boolean drawerKeptOpen = false;
+        boolean toggleControls = ControlCenterShortcut.takeLauncherToggle();
         if (drawerWasOpenAtPause) {
             drawerWasOpenAtPause = false;
             AppDrawer d2 = drawer;
+            // The phone's Controls button only paused Home for a moment: All
+            // apps stays open under the sheet, as with the TV remote's button.
+            if (toggleControls && !keepDrawerOpenOnResume && d2 != null && !d2.closing) {
+                keepDrawerOpenOnResume = true;
+                pendingDrawerFocusIdx = d2.focusedIndex;
+            }
             if (keepDrawerOpenOnResume && d2 != null && d2.getVisibility() == View.VISIBLE) {
                 // Uninstall / App-info was launched from the drawer — keep the
                 // drawer open on return (mirrors Hide). Snap it to its resting
@@ -2504,7 +2447,8 @@ public class LauncherActivity extends Activity {
                 final AppDrawer fd = d2;
                 final int hint = pendingDrawerFocusIdx;
                 fd.post(() -> {
-                    if (fd.getVisibility() != View.VISIBLE) return;
+                    if (fd.getVisibility() != View.VISIBLE
+                            || (controlCenter != null && controlCenter.isVisible())) return;
                     int n = countVisible(appList);
                     if (n > 0) fd.requestFocusOnIndex(Math.max(0, Math.min(hint, n - 1)), true);
                 });
@@ -2584,7 +2528,7 @@ public class LauncherActivity extends Activity {
             showControlCenter(mapperBtnView, "launcher-settings");
             controlCenter.openAppearanceFromLauncherSettings();
         }
-        if (ControlCenterShortcut.takeLauncherToggle() && !anyOverlayLogicallyOpen()) toggleControlCenter();
+        if (toggleControls && !anyOverlayLogicallyOpen()) toggleControlCenter();
     }
 
     @Override
@@ -2649,15 +2593,6 @@ public class LauncherActivity extends Activity {
         // when the user navigates away pins the destroyed activity until
         // the system clears the queue.
         if (currentToast != null) { currentToast.cancel(); currentToast = null; }
-        // Unregister the predictive-back callback (Android 13+). Conventionally
-        // safe to skip because the dispatcher is owned by the activity, but
-        // unregistering explicitly avoids any chance of a stale callback
-        // surviving across a partial recreate.
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && backInvokedCallback != null) {
-            try { getOnBackInvokedDispatcher().unregisterOnBackInvokedCallback(backInvokedCallback); }
-            catch (Throwable ignored) { /* best-effort */ }
-            backInvokedCallback = null;
-        }
         // Reject new work now; wait/retire in the background. The old wallpaper
         // remains owned until its workers retire, then its drawables are released on UI.
         if (iconExecutor   != null) try { iconExecutor.shutdown(); } catch (Throwable ignored) { /* best-effort */ }
@@ -2980,8 +2915,10 @@ public class LauncherActivity extends Activity {
         for (View v : new View[]{shelf, favoritesBlurLayer}) {
             if (v == null || v.getLayoutParams() == null) continue;
             if (v.getBackground() != null) v.getBackground().setAlpha(count > 0 ? 255 : 0);
-            if (v.getLayoutParams().width == width) continue;
-            v.getLayoutParams().width = width;
+            // The blur has no background to hide, so with no tiles it has no width.
+            int w = v == favoritesBlurLayer && count == 0 ? 0 : width;
+            if (v.getLayoutParams().width == w) continue;
+            v.getLayoutParams().width = w;
             v.requestLayout();
         }
     }
@@ -8122,7 +8059,7 @@ public class LauncherActivity extends Activity {
         // Coming back from a sheet in the same place: no entrance, no slide.
         boolean animate = !sheetHandoff;
         showControlCenter(mapperBtnView,"launcher-settings");
-        controlCenter.openAppearance(animate);
+        controlCenter.openAppearanceFromLauncherSettings(animate);
     }
 
     /** Close the sheet the Appearance rows are in, applying a layout change. */
@@ -8836,6 +8773,7 @@ public class LauncherActivity extends Activity {
             sheetHandoff = true;
             showSettingsPanel();
             ko.setVisibility(View.GONE);
+            dismissOverlayBackdropIfIdle();
             return;
         }
 

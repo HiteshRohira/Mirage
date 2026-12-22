@@ -8,6 +8,7 @@
 - Choose which remote button opens Control Center, and whether to tap or hold it: Launcher settings → Settings trigger.
 - AirPlay recovers from sessions that stayed black, silent or stuck.
 - Bluetooth shows connecting and failed states correctly.
+- Home no longer stays dimmed after closing Hide apps or Button shortcuts.
 
 ## [1.2.0] — 2026-11-06
 

@@ -259,6 +259,70 @@ public class LauncherCustomizationTest {
         }
     }
 
+    @Test
+    public void backFromHiddenApps_returnsThroughLauncherSettingsAndUncoversHome() {
+        try (ActivityScenario<LauncherActivity> scenario = launchSettledLauncher()) {
+            scenario.onActivity(activity -> invoke(activity, "showSettingsPanel"));
+            awaitEmbeddedSettings(scenario);
+            scenario.onActivity(activity -> {
+                invoke(activity, "activateSettingsRowId", new Class<?>[] {int.class},
+                        staticField(LauncherActivity.class, "SR_HIDE_APPS"));
+                assertEquals(View.VISIBLE, ((View) field(activity, "keymapOverlay")).getVisibility());
+                press(activity, KeyEvent.KEYCODE_BACK);
+                ControlCenterPanel controls = (ControlCenterPanel) field(activity, "controlCenter");
+                assertTrue(controls.isDetailVisible("appearance"));
+                press(activity, KeyEvent.KEYCODE_BACK);   // Apps -> Appearance
+                press(activity, KeyEvent.KEYCODE_BACK);
+                assertTrue(controls.isDetailVisible("launcher-settings"));
+                press(activity, KeyEvent.KEYCODE_BACK);
+            });
+            awaitValue(scenario, "Control Center's first page", activity -> {
+                ControlCenterPanel controls = (ControlCenterPanel) field(activity, "controlCenter");
+                return controls.isTransitioning() ? null : controls;
+            });
+            scenario.onActivity(activity -> press(activity, KeyEvent.KEYCODE_BACK));
+            awaitValue(scenario, "Home without the dim layer", activity ->
+                    !((View) field(activity, "controlCenter")).isShown()
+                            && !((View) field(activity, "overlayBackdrop")).isShown() ? activity : null);
+        }
+    }
+
+    @Test
+    public void closingBesideAppearance_appliesLayoutChanges() {
+        java.util.Map<String, ?> saved = new java.util.HashMap<>(launcherPrefs().getAll());
+        try (ActivityScenario<LauncherActivity> scenario = launchSettledLauncher()) {
+            scenario.onActivity(activity -> invoke(activity, "showSettingsPanel"));
+            awaitEmbeddedSettings(scenario);
+            AtomicReference<LauncherActivity> before = new AtomicReference<>();
+            scenario.onActivity(activity -> {
+                before.set(activity);
+                invoke(activity, "toggleFavoritesBackground");
+                ((View) field(activity, "controlCenter")).performClick();
+            });
+            awaitValue(scenario, "Home rebuilt with the new layout", activity ->
+                    activity != before.get() && activity.hasWindowFocus() ? activity : null);
+        } finally {
+            restoreLauncherPrefs(saved, "KEY_FAVORITES_BACKGROUND");
+        }
+    }
+
+    @Test
+    public void emptyHomeRow_leavesNoBlurBehind() {
+        try (ActivityScenario<LauncherActivity> scenario = launchSettledLauncher()) {
+            scenario.onActivity(activity -> {
+                View blur = (View) field(activity, "favoritesBlurLayer");
+                org.junit.Assume.assumeNotNull(blur);
+                int tray = blur.getLayoutParams().width;
+                Class<?>[] count = {int.class};
+                invoke(activity, "fitShelfTray", count, 0);
+                assertEquals(0, blur.getLayoutParams().width);
+                invoke(activity, "fitShelfTray", count,
+                        ((java.util.List<?>) field(field(activity, "shelf"), "displayed")).size());
+                assertEquals(tray, blur.getLayoutParams().width);
+            });
+        }
+    }
+
     private static void assertSettingsPage(
             LauncherActivity activity, int titleRes, int... rowLabelResources) {
         android.widget.TextView title = (android.widget.TextView)
@@ -1242,6 +1306,11 @@ public class LauncherCustomizationTest {
         } while (SystemClock.uptimeMillis() < deadline);
         fail("Timed out waiting for " + description);
         return null;
+    }
+
+    private static void press(LauncherActivity activity, int keyCode) {
+        activity.dispatchKeyEvent(new KeyEvent(KeyEvent.ACTION_DOWN, keyCode));
+        activity.dispatchKeyEvent(new KeyEvent(KeyEvent.ACTION_UP, keyCode));
     }
 
     private static SharedPreferences launcherPrefs() {

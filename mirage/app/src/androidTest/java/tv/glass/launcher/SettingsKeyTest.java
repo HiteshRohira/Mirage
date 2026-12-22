@@ -283,6 +283,59 @@ public class SettingsKeyTest {
             for(boolean open:new boolean[]{true,false}) awaitSheet(home,"am start -n "+name+" -f 0x30000000",open);
         }
     }
+    /** Opening the sheet from the phone pauses Home for a moment; All apps must survive it. */
+    @Test public void phoneRemoteCommand_keepsAllAppsOpenUnderTheSheet()throws Exception {
+        String name=new android.content.ComponentName(getInstrumentation().getTargetContext(),ControlCenterActivity.class).flattenToString();
+        try(ActivityScenario<LauncherActivity> home=ActivityScenario.launch(LauncherActivity.class)) {
+            awaitSheet(home,null,false);
+            long deadline=SystemClock.uptimeMillis()+8000;
+            boolean[] shown={false};
+            while(!shown[0]&&SystemClock.uptimeMillis()<deadline) {
+                home.onActivity(a->{
+                    if(allApps(a).getVisibility()!=View.VISIBLE)call(a,"openDrawer");
+                    shown[0]=allApps(a).getVisibility()==View.VISIBLE && allApps(a).getAlpha()==1f;
+                });
+                SystemClock.sleep(100);
+            }
+            assertTrue("All apps opened",shown[0]);
+            for(boolean open:new boolean[]{true,false}) {
+                awaitSheet(home,"am start -n "+name+" -f 0x30000000",open);
+                SystemClock.sleep(300);
+                home.onActivity(a->{
+                    assertEquals("All apps stays open",View.VISIBLE,allApps(a).getVisibility());
+                    ViewGroup owner=open?panel(a.getWindow().getDecorView()):allApps(a);
+                    assertNotNull("focus is on "+(open?"the sheet":"All apps"),owner.findFocus());
+                });
+            }
+        }
+    }
+    @Test public void unusedToggleExpires() {
+        try(ActivityScenario<LauncherActivity> home=ActivityScenario.launch(LauncherActivity.class)) {
+            awaitFocus(home);
+            home.onActivity(a->{
+                assertTrue(ControlCenterShortcut.toggleInLauncher());
+                assertTrue(ControlCenterShortcut.takeLauncherToggle());
+                assertFalse("used once",ControlCenterShortcut.takeLauncherToggle());
+                assertTrue(ControlCenterShortcut.toggleInLauncher());
+            });
+            SystemClock.sleep(ControlCenterShortcut.TOGGLE_MS+100);
+            assertFalse("expired",ControlCenterShortcut.takeLauncherToggle());
+        }
+    }
+    private static void awaitFocus(ActivityScenario<LauncherActivity> home) {
+        boolean[] ready={false};
+        long deadline=SystemClock.uptimeMillis()+8000;
+        while(!ready[0]&&SystemClock.uptimeMillis()<deadline) {SystemClock.sleep(100);home.onActivity(a->ready[0]=a.hasWindowFocus());}
+        assertTrue("Home has focus",ready[0]);
+    }
+    private static ViewGroup allApps(LauncherActivity a) {
+        try{java.lang.reflect.Field f=LauncherActivity.class.getDeclaredField("drawer");f.setAccessible(true);return (ViewGroup)f.get(a);}
+        catch(ReflectiveOperationException e){throw new AssertionError(e);}
+    }
+    private static void call(LauncherActivity a,String name) {
+        try{java.lang.reflect.Method m=LauncherActivity.class.getDeclaredMethod(name);m.setAccessible(true);m.invoke(a);}
+        catch(ReflectiveOperationException e){throw new AssertionError(e);}
+    }
     private static void awaitSheet(ActivityScenario<LauncherActivity> home,String command,boolean open)throws Exception {
         if(command!=null)assertFalse(shell(getInstrumentation().getUiAutomation(),command).contains("Error"));
         boolean[] ready={false};

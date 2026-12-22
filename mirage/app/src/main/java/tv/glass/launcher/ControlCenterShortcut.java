@@ -3,6 +3,7 @@ package tv.glass.launcher;
 import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
+import android.os.SystemClock;
 import android.util.SparseArray;
 import android.view.KeyEvent;
 import android.view.View;
@@ -39,19 +40,23 @@ final class ControlCenterShortcut {
         return window != null && window.hasWindowFocus();
     }
 
-    private static boolean launcherToggle;
+    /** Longer than Home takes to resume, even on a slow TV. */
+    static final long TOGGLE_MS = 3000;
+    private static long launcherToggleAt = -TOGGLE_MS;
 
     /** With Mirage's own Home in front, its sheet opens or closes instead of a
      *  second one over it. The launcher does so as it resumes. */
     static boolean toggleInLauncher() {
         if (!hasFocusedLauncher()) return false;
-        launcherToggle = true;
+        launcherToggleAt = SystemClock.elapsedRealtime();
         return true;
     }
 
+    /** Expires, so if something else came to the front instead, the sheet does
+     *  not open by itself the next time Home does. */
     static boolean takeLauncherToggle() {
-        boolean wanted = launcherToggle;
-        launcherToggle = false;
+        boolean wanted = SystemClock.elapsedRealtime() - launcherToggleAt < TOGGLE_MS;
+        launcherToggleAt = -TOGGLE_MS;
         return wanted;
     }
 

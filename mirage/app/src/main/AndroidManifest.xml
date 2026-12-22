@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
-<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
 
     <permission android:name="${applicationId}.permission.INTERNAL_STATUS" android:protectionLevel="signature" />
     <uses-permission android:name="${applicationId}.permission.INTERNAL_STATUS" />
@@ -119,16 +120,21 @@
 
     </queries>
 
+    <!-- enableOnBackInvokedCallback: from Android 16 the system would otherwise
+         stop sending Back as a key, and Back would close a whole sheet instead
+         of going up one page. -->
     <application
         android:allowBackup="false"
         android:banner="@drawable/banner"
+        android:enableOnBackInvokedCallback="false"
         android:hardwareAccelerated="true"
         android:icon="@mipmap/ic_launcher"
         android:label="@string/app_name"
         android:largeHeap="false"
         android:supportsRtl="true"
         android:theme="@style/Theme.GlassLauncher"
-        android:usesCleartextTraffic="true">
+        android:usesCleartextTraffic="true"
+        tools:targetApi="tiramisu">
         <!-- Cleartext: AirPlay video is served over plain HTTP, both by the
              receiver's own local HLS server (localhost:7000) and by the
              sending iPhone on the home network. -->
