@@ -1,12 +1,12 @@
 package tv.glass.launcher;
 
-import android.graphics.Typeface;
 import android.text.SpannableStringBuilder;
 import android.text.Spanned;
+import android.text.TextPaint;
 import android.text.style.ForegroundColorSpan;
+import android.text.style.LeadingMarginSpan;
+import android.text.style.MetricAffectingSpan;
 import android.text.style.RelativeSizeSpan;
-import android.text.style.StyleSpan;
-import android.text.style.TypefaceSpan;
 
 import java.util.Calendar;
 import java.util.Locale;
@@ -16,8 +16,7 @@ import java.util.TimeZone;
  * Encapsulates the home-screen clock's text formatting.
  *
  * <p>Visual brief: system-aware wall clock — 12-hour with a small "AM/PM"
- * suffix rendered at ~42% size in {@code sans-serif-thin} (modern
- * lock-screen style) when the device is in 12-hour mode; plain "HH:MM"
+ * suffix in the launcher's medium face when the device is in 12-hour mode; plain "HH:MM"
  * with no suffix when the device is in 24-hour mode.  The caller obtains
  * the current preference via
  * {@link android.text.format.DateFormat#is24HourFormat(android.content.Context)}
@@ -38,8 +37,7 @@ import java.util.TimeZone;
  *       per call, never construct a new instance).</li>
  *   <li>One {@code char[8]} backing the digit composition.</li>
  *   <li>One {@link SpannableStringBuilder} cleared and re-filled per tick.</li>
- *   <li>Three pre-built spans ({@link RelativeSizeSpan}, {@link TypefaceSpan},
- *       {@link StyleSpan}) re-applied per tick.</li>
+ *   <li>Pre-built size, face, colour and indent spans re-applied per tick.</li>
  * </ul>
  *
  * <p>The only per-tick allocation is the tiny {@code String} produced by
@@ -59,14 +57,30 @@ final class ClockFormatter {
     private final Calendar               cal   = Calendar.getInstance();
     private final char[]                 chars = new char[8];
     private final SpannableStringBuilder ssb   = new SpannableStringBuilder();
-    private final RelativeSizeSpan       amPmSize  = new RelativeSizeSpan(0.28f);
-    private final TypefaceSpan           amPmFace  = new TypefaceSpan("sans-serif-thin");
-    private final StyleSpan              amPmStyle = new StyleSpan(Typeface.NORMAL);
-    // Spans for the small, dim "day, date month" line rendered below the
+    // Small text gets the medium weight: at this size it is what keeps the
+    // suffix and date readable from a sofa.
+    private final RelativeSizeSpan       amPmSize  = new RelativeSizeSpan(0.34f);
+    private final RelativeSizeSpan       amPmSpace = new RelativeSizeSpan(0.55f);
+    private final FaceSpan               amPmFace  = new FaceSpan();
+    private final ForegroundColorSpan    amPmColor = new ForegroundColorSpan(0xD9FFFFFF);
+    // Spans for the small "day, date month" line rendered below the
     // time when showDate is on. Pre-built and re-applied per tick.
-    private final RelativeSizeSpan       dateSize  = new RelativeSizeSpan(0.28f);
-    private final TypefaceSpan           dateFace  = new TypefaceSpan("sans-serif");
-    private final ForegroundColorSpan    dateColor = new ForegroundColorSpan(0xB3FFFFFF);
+    private final RelativeSizeSpan       dateSize  = new RelativeSizeSpan(0.30f);
+    private final FaceSpan               dateFace  = new FaceSpan();
+    private final ForegroundColorSpan    dateColor = new ForegroundColorSpan(0xD9FFFFFF);
+    private LeadingMarginSpan            dateIndent;
+
+    /** {@link NativeTheme#medium()} as a span. {@code TypefaceSpan(Typeface)}
+     *  needs API 28, and the face is looked up late because this formatter is
+     *  created before the font is loaded. */
+    private static final class FaceSpan extends MetricAffectingSpan {
+        @Override public void updateMeasureState(TextPaint p) { p.setTypeface(NativeTheme.medium()); }
+        @Override public void updateDrawState(TextPaint p) { p.setTypeface(NativeTheme.medium()); }
+    }
+
+    /** Indent the date so its ink starts under the ink of the time: the big
+     *  digits carry a wider blank on their left than small letters do. */
+    void setDateIndent(int px) { dateIndent = px > 0 ? new LeadingMarginSpan.Standard(px) : null; }
 
     /** -1 sentinel = "no minute paint yet". {@link #shouldRepaint} returns
      *  {@code true} on the first call after construction or a reset. */
@@ -160,8 +174,7 @@ final class ClockFormatter {
      * time, optionally prefixed with the locale-aware short day-of-week.
      *
      * <p>When {@code use24h} is {@code false} (12-hour mode): renders
-     * "h:mm AM" or "h:mm PM" with the AM/PM suffix at ~42% size in
-     * {@code sans-serif-thin} — modern lock-screen style.
+     * "h:mm AM" or "h:mm PM" with a small AM/PM suffix.
      *
      * <p>When {@code use24h} is {@code true} (24-hour mode): renders
      * "HH:MM" always two digits for the hour (00–23), no AM/PM suffix.
@@ -221,12 +234,14 @@ final class ClockFormatter {
 
         // Apply AM/PM spans only in 12-hour mode.
         if (!use24h) {
+            // A full-size space here would leave a hole before the suffix.
+            ssb.setSpan(amPmSpace, timeStart + amStart - 1, timeStart + amStart, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
             ssb.setSpan(amPmSize,  timeStart + amStart, timeStart + pos, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
             ssb.setSpan(amPmFace,  timeStart + amStart, timeStart + pos, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
-            ssb.setSpan(amPmStyle, timeStart + amStart, timeStart + pos, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+            ssb.setSpan(amPmColor, timeStart + amStart, timeStart + pos, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
         }
 
-        // Optional second line: small, dim "Day, D Mon" (e.g. "Sat, 21 Jun").
+        // Optional second line: small "Day, D Mon" (e.g. "Sat, 21 Jun").
         // Calendar.getDisplayName allocates small Strings — at one tick per
         // minute this is below GC pressure. Falls back gracefully on nulls.
         if (showDate) {
@@ -243,6 +258,7 @@ final class ClockFormatter {
             ssb.setSpan(dateSize,  lineStart, lineEnd, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
             ssb.setSpan(dateFace,  lineStart, lineEnd, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
             ssb.setSpan(dateColor, lineStart, lineEnd, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+            if (dateIndent != null) ssb.setSpan(dateIndent, lineStart, lineEnd, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
         }
         return ssb;
     }

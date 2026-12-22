@@ -198,7 +198,7 @@ final class GlassRemoteServer implements AutoCloseable {
                 JSONObject manifest=new JSONObject().put("id","/").put("name","Mirage Remote").put("short_name","Mirage Remote");
                 if(installValid(install))manifest.put("start_url","/?install="+install);
                 manifest.put("scope","/").put("display","standalone").put("orientation","portrait")
-                    .put("background_color","#121319").put("theme_color","#121319")
+                    .put("background_color","#0b0b0d").put("theme_color","#0b0b0d")
                     .put("icons",new org.json.JSONArray().put(new JSONObject().put("src","/icon.png").put("sizes","180x180").put("type","image/png")));
                 reply(out,200,type,manifest.toString().getBytes(StandardCharsets.UTF_8),"");return;
             }

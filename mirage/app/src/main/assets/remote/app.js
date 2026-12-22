@@ -1,11 +1,13 @@
 'use strict';
 const $=id=>document.getElementById(id);
 const standalone=navigator.standalone===true||matchMedia('(display-mode: standalone)').matches;
-let authenticated=false,connected=false,busy=false,pollTimer,lastStatus=null,polled=false,lastReconnect=0;
+let authenticated=false,connected=false,refused=false,reachable=true,wasReady=false,busy=false,pollTimer,lastStatus=null,polled=false,lastReconnect=0;
 let performanceDiagnostics=null,performanceLoading=false;
 const store={get:(k,d)=>{try{return localStorage.getItem(k)??d;}catch{return d;}},set:(k,v)=>{try{localStorage.setItem(k,v);}catch{}}};
 let haptics=store.get('glass.haptics','on')==='on';
-const feedback=text=>{$('feedback').textContent=text;};
+// Short messages float above everything, sheets included, then clear themselves.
+let feedbackTimer;
+const feedback=(text,ms=5000)=>{clearTimeout(feedbackTimer);if($('feedback').textContent!==text)$('feedback').textContent=text;if(text)feedbackTimer=setTimeout(()=>feedback(''),ms);};
 
 // ── Haptics: Safari (iOS 18+) ticks when a switch control toggles; Android uses vibrate.
 function haptic(){
@@ -21,39 +23,73 @@ async function api(path,data,timeoutMs=8000){
   const abort=new AbortController(),timer=setTimeout(()=>abort.abort(),timeoutMs);
   let response;
   try{response=await fetch('/api/'+path,{method:data===undefined?'GET':'POST',headers:data===undefined?{}:{'Content-Type':'application/json'},body:data===undefined?undefined:JSON.stringify(data),credentials:'same-origin',cache:'no-store',signal:abort.signal});}
-  catch(e){throw new Error(e?.name==='AbortError'?'The TV did not answer. Check it is on and on the same Wi‑Fi.':'TV is unreachable. Keep it on and use the same Wi‑Fi.');}
+  catch(e){throw new Error(e?.name==='AbortError'?'The TV didn’t answer. Check that it’s on and using the same Wi‑Fi.':'Can’t reach the TV. Check that it’s on and using the same Wi‑Fi.');}
   finally{clearTimeout(timer);}
-  let result;try{result=await response.json();}catch{throw new Error('The TV could not complete that request.');}
-  if(response.status===401){authenticated=false;render();throw new Error('Enter the pairing code from your TV.');}
-  if(!response.ok)throw new Error(result.error||'The TV could not complete that request.');return result;
+  let result;try{result=await response.json();}catch{throw new Error('The TV couldn’t do that. Try again.');}
+  if(response.status===401){authenticated=false;refused=true;render();throw new Error(result.error||'Enter the pairing code from your TV.');}
+  if(!response.ok)throw new Error(result.error||'The TV couldn’t do that. Try again.');return result;
+}
+// The TV's stock setup messages are worded for Android; ours are plainer. Real errors still show.
+const STOCK_MESSAGE=/^(Enable TV controls once|Approve the Android debugging|Connected$)/;
+// What stands between this phone and the TV: [status, notice title, notice text].
+function trouble(){
+  if(!polled)return ['Connecting…'];
+  if(!reachable)return ['Not connected','Can’t reach the TV','Check that the TV is on and using the same Wi‑Fi as this phone.'];
+  if(!authenticated)return ['Not paired','Pair this phone','You’ll need the code shown on the TV.'];
+  if(lastStatus?.pairing)return ['Not connected','Approve on your TV','Choose Always allow in the message on the TV.'];
+  if(lastStatus?.paired)return ['Not connected','Reconnecting to the TV','This usually takes a few seconds.'];
+  return ['Not set up','Almost ready','Turn on TV controls to start.'];
 }
 function render(){
-  const ready=authenticated&&connected;
+  const ready=authenticated&&connected,justReady=ready&&!wasReady;wasReady=ready;
   document.querySelectorAll('[data-key]').forEach(b=>b.disabled=!ready);
   $('keyboardButton').disabled=!ready;
+  $('app').classList.toggle('ready',ready);
   $('pad').classList.toggle('disabled',!ready);
   $('status').classList.toggle('connected',ready);
-  $('statusText').textContent=!authenticated?'Not paired':ready?'Connected':lastStatus?.pairing?'Approve on your TV':lastStatus?.paired?'Reconnecting…':'Set up TV controls';
-  $('startNative').disabled=!!lastStatus?.pairing;
-  $('reconnect').hidden=!(authenticated&&!connected&&lastStatus?.paired);
-  $('pairButton').hidden=!polled||authenticated;
+  $('status').classList.toggle('lost',polled&&!reachable);
+  const [status,title,text]=ready?['Connected']:trouble();
+  setText('statusText',status);setText('connectionValue',status);
+  setText('noticeTitle',title||'');setText('noticeText',text||'');
+  renderSetup(ready);
+  $('pairButton').hidden=!polled||authenticated||!refused;
   $('openInstall').hidden=standalone;
-  if(!polled)return;
-  if(!authenticated&&!sheetOpen())openSheet('pairPanel');
+  if(polled)openNeededSheet(ready,justReady);
+  // The pairing and setup sheets already say what the notice would.
+  $('notice').hidden=!title||isOpen('pairPanel')||isOpen('nativePanel');
+}
+function openNeededSheet(ready,justReady){
+  if(!authenticated&&refused&&!sheetOpen())openSheet('pairPanel');
   else if(authenticated&&!connected&&lastStatus&&!lastStatus.paired&&!sheetOpen())openSheet('nativePanel');
-  else if(ready&&(isOpen('pairPanel')||isOpen('nativePanel'))){closeSheets();offerInstall();}
+  // Opened from Settings while connected, the TV connection sheet stays until closed.
+  else if(ready&&(isOpen('pairPanel')||(isOpen('nativePanel')&&justReady))){closeSheets();offerInstall();}
   else if(ready&&!sheetOpen())offerInstall();
+}
+// Only touch text that changed, so screen readers don't repeat it on every poll.
+function setText(id,text){if($(id).textContent!==text)$(id).textContent=text;}
+function renderSetup(ready){
+  const pairing=!!lastStatus?.pairing,paired=!!lastStatus?.paired,message=lastStatus?.message;
+  setText('nativeTitle',ready?'Connected to your TV':paired&&!pairing?'Reconnecting to your TV':'Turn on TV controls');
+  setText('nativeHint',!ready&&message&&!STOCK_MESSAGE.test(message)?message
+    :ready?'Everything is working. Set up again only if the buttons stop responding.'
+    :paired&&!pairing?'This usually takes a few seconds. If it doesn’t connect, set up again.'
+    :'Your TV will ask to allow debugging. Choose Always allow. You only need to do this once.');
+  setText('startNative',pairing?'Waiting for the TV…':ready||paired?'Set up again':'Turn on');
+  $('startNative').disabled=pairing;
+  const secondary=!pairing&&(ready||paired);
+  $('startNative').classList.toggle('primary',!secondary);$('startNative').classList.toggle('secondary',secondary);
+  $('reconnect').hidden=!(authenticated&&!connected&&paired);
+  $('closeNative').hidden=!(ready||paired);
 }
 let polling=false;
 async function poll(){
   clearTimeout(pollTimer);
   if(polling)return;   // visibility changes can ask again while one is in flight
-  polling=true;
-  try{const was=connected;lastStatus=await api('status');authenticated=true;connected=lastStatus.connected;if(connected&&!was)feedback('');
-    if(!connected&&lastStatus.message)$('nativeHint').textContent=lastStatus.message;
+  polling=true;refused=false;
+  try{const was=connected;lastStatus=await api('status');authenticated=true;reachable=true;connected=lastStatus.connected;if(connected&&!was)feedback('');
     // A paired phone reconnects on its own after the TV restarts.
     if(!connected&&lastStatus.paired&&!lastStatus.pairing&&!busy&&Date.now()-lastReconnect>10000){lastReconnect=Date.now();api('reconnect',{}).catch(()=>{});}
-  }catch(error){connected=false;if(authenticated)feedback('TV is unreachable. Keep it on and use the same Wi‑Fi.');}
+  }catch(error){connected=false;reachable=refused&&!authenticated;}   // the notice on the main screen says what to do
   polling=false;
   polled=true;
   render();
@@ -80,23 +116,27 @@ $('scrim').addEventListener('click',()=>{if(authenticated)closeSheets();});
 addEventListener('keydown',e=>{if(e.key==='Escape'&&sheetOpen()&&authenticated){e.stopImmediatePropagation();closeSheets();}},true);
 $('setupButton').addEventListener('click',()=>{haptic();openSheet('settingsPanel');});
 $('closeSettings').addEventListener('click',closeSheets);
+$('closeNative').addEventListener('click',closeSheets);
 $('openSetup').addEventListener('click',()=>openSheet(authenticated?'nativePanel':'pairPanel'));
 $('keyboardButton').addEventListener('click',()=>{haptic();openSheet('keyboardPanel');});
 $('closeKeyboard').addEventListener('click',closeSheets);
-$('pairForm').addEventListener('submit',event=>{event.preventDefault();const pin=$('pin').value.trim();action(async()=>{const result=await api('pair',{pin});
+$('pairForm').addEventListener('submit',event=>{event.preventDefault();const pin=$('pin').value.trim();action(async()=>{refused=false;const result=await api('pair',{pin});
     if(afterPair(result))return;
-    $('pin').value='';authenticated=true;closeSheets();await poll();});});
+    $('pin').value='';paintPin();authenticated=true;closeSheets();await poll();}).then(()=>{
+    // A wrong code clears, ready for another try.
+    if(!authenticated&&refused){$('pin').value='';paintPin();$('pin').focus();}});});
+// The cells over the pairing field show its digits and which one comes next.
+function paintPin(){const pin=$('pin').value;[...$('pinCells').children].forEach((cell,i)=>{cell.textContent=pin[i]||'';cell.classList.toggle('next',i===Math.min(pin.length,5));});}
+$('pin').addEventListener('input',()=>{const digits=$('pin').value.replace(/\D/g,'');if(digits!==$('pin').value)$('pin').value=digits;paintPin();});
 $('pairButton').addEventListener('click',()=>openSheet('pairPanel'));
-$('startNative').addEventListener('click',()=>action(async()=>{await api('native/start',{});feedback('Approve the prompt on your TV.');setTimeout(poll,1500);}));
+$('startNative').addEventListener('click',()=>action(async()=>{await api('native/start',{});feedback('Now approve it on your TV.');setTimeout(poll,1500);}));
 $('reconnect').addEventListener('click',()=>action(async()=>{await api('reconnect',{});setTimeout(poll,800);}));
-$('textForm').addEventListener('submit',event=>{event.preventDefault();const text=$('tvText').value;if(!text)return;action(async()=>{const result=await api('text',{text},20000);$('tvText').value='';haptic();feedback(result.pending?'Text is still being delivered. Avoid sending it twice.':'Sent to the TV.');});});
+$('textForm').addEventListener('submit',event=>{event.preventDefault();const text=$('tvText').value;if(!text)return;action(async()=>{const result=await api('text',{text},20000);$('tvText').value='';haptic();feedback(result.pending?'Still sending. Don’t send it again yet.':'Sent to the TV',result.pending?5000:2000);});});
 $('tvText').addEventListener('keydown',event=>{if(event.key==='Enter'&&!event.shiftKey){event.preventDefault();$('textForm').requestSubmit();}});
 
 // Settings toggles
-function paintSettings(){
-  document.querySelectorAll('[data-haptics]').forEach(b=>b.setAttribute('aria-checked',String((b.dataset.haptics==='on')===haptics)));
-}
-document.querySelectorAll('[data-haptics]').forEach(b=>b.addEventListener('click',()=>{haptics=b.dataset.haptics==='on';store.set('glass.haptics',haptics?'on':'off');paintSettings();haptic();}));
+function paintSettings(){$('hapticsSwitch').setAttribute('aria-checked',String(haptics));}
+$('hapticsSwitch').addEventListener('click',()=>{haptics=!haptics;store.set('glass.haptics',haptics?'on':'off');paintSettings();haptic();});
 
 // ── Keys: one in-flight queue so presses arrive in order; drop floods.
 // The TV accepts a key at once and presses it in order, so this queue drains
@@ -112,7 +152,7 @@ function sendKey(key,long=false){
 const LONG_PRESS_MS=600;
 const repeatable=new Set(['volumeUp','volumeDown','delete','rewind','forward']);
 let holdTimer,repeatTimer,heldButton;
-function stopHold(){clearTimeout(holdTimer);clearInterval(repeatTimer);heldButton?.classList.remove('pressed');heldButton=null;}
+function stopHold(){clearTimeout(holdTimer);clearInterval(repeatTimer);heldButton?.classList.remove('pressed');heldButton=null;lit('');}
 for(const button of document.querySelectorAll('button[data-key]:not(.sr-only)')){
   button.addEventListener('pointerdown',event=>{if(button.disabled)return;event.preventDefault();stopHold();heldButton=button;button.classList.add('pressed');button.setPointerCapture?.(event.pointerId);sendKey(button.dataset.key);
     if(repeatable.has(button.dataset.key))holdTimer=setTimeout(()=>{repeatTimer=setInterval(()=>sendKey(button.dataset.key),150);},420);});
@@ -125,29 +165,29 @@ document.querySelectorAll('.pad .sr-only[data-key]').forEach(b=>b.addEventListen
 // ── D-pad ──
 // Tap the outer ring for a direction, the centre for OK; hold repeats.
 // Holding the centre is a long press (options menus).
-const pad=$('pad'),center=$('padCenter'),ripple=$('ripple');
-let touch=null;
-function lit(dir){pad.querySelectorAll('.edge').forEach(e=>e.classList.toggle('lit',e.classList.contains(dir)));center.classList.toggle('lit',dir==='ok');}
-function unlit(){setTimeout(()=>lit(''),120);}
-function showRipple(x,y){const r=pad.getBoundingClientRect();ripple.style.left=(x-r.left)+'px';ripple.style.top=(y-r.top)+'px';ripple.classList.remove('go');void ripple.offsetWidth;ripple.classList.add('go');}
+const pad=$('pad'),center=$('padCenter');
+const OK_RADIUS=.2;   // of the pad's width: the drawn OK circle plus half the gap around it
+let touch=null,unlitTimer;
+function lit(dir){clearTimeout(unlitTimer);pad.querySelectorAll('.edge').forEach(e=>e.classList.toggle('lit',e.classList.contains(dir)));center.classList.toggle('lit',dir==='ok');}
+function unlit(){clearTimeout(unlitTimer);unlitTimer=setTimeout(()=>lit(''),120);}
 function zoneAt(x,y){
   const r=pad.getBoundingClientRect(),dx=x-(r.left+r.width/2),dy=y-(r.top+r.height/2);
-  if(Math.hypot(dx,dy)<r.width*0.19)return 'ok';
+  if(Math.hypot(dx,dy)<r.width*OK_RADIUS)return 'ok';
   return Math.abs(dx)>Math.abs(dy)?(dx>0?'right':'left'):(dy>0?'down':'up');
 }
-function step(dir){lit(dir);sendKey(dir);unlit();}
+function step(dir){lit(dir);sendKey(dir);}   // stays lit while held
 pad.addEventListener('pointerdown',e=>{
-  if(!connected)return;e.preventDefault();pad.setPointerCapture?.(e.pointerId);
-  const z=zoneAt(e.clientX,e.clientY);showRipple(e.clientX,e.clientY);
+  if(!connected)return;e.preventDefault();stopHold();pad.setPointerCapture?.(e.pointerId);
+  const z=zoneAt(e.clientX,e.clientY);
   touch={dir:z,long:false};
   if(z!=='ok'){step(z);holdTimer=setTimeout(()=>{repeatTimer=setInterval(()=>step(z),140);},420);}
   // Centre: a tap selects on release; holding it is a long press.
-  else{lit('ok');holdTimer=setTimeout(()=>{if(touch)touch.long=true;sendKey('ok',true);feedback('Long press');unlit();},LONG_PRESS_MS);}
+  else{lit('ok');holdTimer=setTimeout(()=>{if(touch)touch.long=true;sendKey('ok',true);feedback('Long press',1200);unlit();},LONG_PRESS_MS);}
 });
 function endTouch(e){
   if(!touch)return;clearTimeout(holdTimer);clearInterval(repeatTimer);
   if(!touch.long&&touch.dir==='ok')step('ok');
-  touch=null;
+  touch=null;unlit();
 }
 pad.addEventListener('pointerup',endTouch);
 pad.addEventListener('pointercancel',()=>{clearTimeout(holdTimer);clearInterval(repeatTimer);touch=null;lit('');});
@@ -163,9 +203,10 @@ function fitKeyboard(){
 }
 window.visualViewport?.addEventListener('resize',fitKeyboard);
 window.visualViewport?.addEventListener('scroll',fitKeyboard);
-// Fit the square pad to whatever height is left on this phone.
-function fitPad(){const wrap=pad.parentElement,hint=$('padHint');const h=wrap.clientHeight-(hint.offsetParent?hint.offsetHeight+10:0)-24;pad.style.setProperty('--pad-size',Math.max(180,Math.min(wrap.clientWidth,h))+'px');}
+// Fit the round pad to whatever height is left on this phone.
+function fitPad(){const wrap=pad.parentElement,hint=$('padHint');const h=wrap.clientHeight-(hint.offsetParent?hint.offsetHeight+14:0);pad.style.setProperty('--pad-size',Math.max(180,Math.min(wrap.clientWidth,h,400))+'px');}
 addEventListener('resize',fitPad);
+if(window.ResizeObserver)new ResizeObserver(fitPad).observe(pad.parentElement);
 
 // ── Lifecycle ──
 // Block page gestures (pull-to-refresh, rubber-band) outside sheets that scroll.
@@ -209,11 +250,11 @@ $('shareNow').addEventListener('click',async()=>{
   // The Web Share sheet is Safari's own; if it lacks Add to Home Screen,
   // the toolbar Share button has it.
   try{await navigator.share({title:'Mirage Remote',url:location.href});}
-  catch(e){if(e?.name!=='AbortError')feedback('Use the Share button in Safari’s toolbar.');}
+  catch(e){if(e?.name!=='AbortError')feedback('Use the Share button in Safari instead.');}
 });
-if(!navigator.share)$('shareNow').hidden=true;
+if(!navigator.share){$('shareNow').hidden=true;$('installLater').textContent='Got it';$('installLater').className='primary';}
 
-paintSettings();fitPad();render();
+paintSettings();paintPin();fitPad();render();
 (async()=>{
   try{await api('status');authenticated=true;if(pairPin)history.replaceState(null,'','/');}
   catch{if(!authenticated)await autoPair();}

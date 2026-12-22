@@ -127,15 +127,6 @@ public class LauncherActivity extends Activity {
     private volatile int        bannerHpx    = 0;   // banner height (5:3)
     private volatile int        tileCornerPx = 0;   // corner radius
     private volatile int        cellHpx      = 0;   // cell height (banner + focused label)
-    /** Hide-apps vertical list: per-row height and how many rows are visible
-     *  before the list scrolls (v1.5.0 redesign). */
-    private static final int    HIDE_ROW_H_DP    = 36;
-    private static final int    HIDE_VISIBLE_ROWS = 6;
-    /** Max width of a hidden-app row label. The panel hugs its content (so
-     *  short names give a compact menu, no dead space) but long names
-     *  ellipsize at this cap instead of widening the card — the "max
-     *  character limit" that keeps the panel size bounded. */
-    private static final int    HIDE_LABEL_MAX_W_DP = 150;
     // Clock cadence lives in {@link ClockFormatter#nextMinuteDelay} now.
     // The launcher schedules ticks aligned to the minute boundary so a
     // 1 Hz wakeup loop is avoided; the clock has no seconds, so anything
@@ -384,24 +375,62 @@ public class LauncherActivity extends Activity {
     /** ACL + adapter-state receiver that repaints the BT pill live. Null until
      *  registered in {@link #onResume}; unregistered in {@link #onDestroy}. */
     private BroadcastReceiver  btReceiver = null;
+    private static final android.content.res.ColorStateList
+            CONTROL_IDLE = android.content.res.ColorStateList.valueOf(NativeTheme.TEXT),
+            CONTROL_FOCUSED = android.content.res.ColorStateList.valueOf(NativeTheme.ON_SELECTED);
+    /** Toolbar capsule height and the inset of its round buttons. */
+    private static final float CONTROL_H = 56, CONTROL_INSET = 6;
+    private static void showControlFocus(ImageView icon, boolean focused) {
+        NativeTheme.setRow(icon, focused, CONTROL_H/2 - CONTROL_INSET);
+        if(!focused)icon.getBackground().setAlpha(0);
+        icon.setImageTintList(focused?CONTROL_FOCUSED:CONTROL_IDLE);
+    }
+
     private View nativeControl(int resource, String label, Runnable action) {
         ImageView icon = new ImageView(this);
         icon.setImageResource(resource);
-        icon.setImageTintList(android.content.res.ColorStateList.valueOf(0xFFF2F3F7));
-        icon.setPadding(NativeTheme.px(this,11),NativeTheme.px(this,9),NativeTheme.px(this,11),NativeTheme.px(this,9));
+        icon.setImageTintList(CONTROL_IDLE);
+        icon.setPadding(NativeTheme.px(this,13),NativeTheme.px(this,9),NativeTheme.px(this,13),NativeTheme.px(this,9));
         icon.setFocusable(true);icon.setClickable(true);icon.setContentDescription(label);
         icon.setOnClickListener(v -> {if(shelf!=null && shelf.hasFocus())toolbarHomeIndex=shelf.focusedIndex;toolbarVisitActive=true;action.run();});
-        icon.setOnFocusChangeListener((v,f) -> {
-            android.graphics.drawable.GradientDrawable bg=new android.graphics.drawable.GradientDrawable();
-            bg.setColor(f?0x36FFFFFF:Color.TRANSPARENT);bg.setCornerRadius(NativeTheme.px(this,20));icon.setBackground(bg);
-        });
+        // Same solid plate as every other selected row and tile.
+        showControlFocus(icon,false);
+        icon.setOnFocusChangeListener((v,f) -> showControlFocus((ImageView)v,f));
         return icon;
     }
 
     private void updateSelectedApp(AppInfo app, Bitmap bitmap) {
         if(app==null)return;
-        if(selectedAppName!=null)selectedAppName.setText(app.label);
+        if(selectedAppName!=null && !android.text.TextUtils.equals(selectedAppName.getText(),app.label)) {
+            selectedAppName.setText(app.label);
+            alignInk(selectedAppName);
+        }
         if(ambientBackground!=null)ambientBackground.select(bitmap);
+    }
+
+    /** Shift a heading so the ink of its first letter, not the blank the font
+     *  leaves before it, sits on the content margin. */
+    private void alignInk(TextView v) {
+        v.setTranslationX(-inkLeft(v.getPaint(), v.getText().toString()));
+    }
+    private int inkLeft(Paint paint, String text) {
+        if(text.isEmpty() || root==null || root.getLayoutDirection()==View.LAYOUT_DIRECTION_RTL)return 0;
+        paint.getTextBounds(text,0,Character.charCount(text.codePointAt(0)),inkBounds);
+        return inkBounds.left;
+    }
+    private final Rect inkBounds = new Rect();
+
+    /** A user's wallpaper can be any brightness, so there the text gets a
+     *  tight shadow and the toolbar a dark plate. Over the near-black ambient
+     *  light neither is needed, and the shadow would only look like dirt. */
+    private void applyHomeContrast() {
+        for(TextView v : new TextView[]{clockView,selectedAppName}) {
+            if(v==null)continue;
+            if(ambientBackgroundEnabled)v.setShadowLayer(0,0,0,0);
+            else v.setShadowLayer(NativeTheme.px(this,4),0,NativeTheme.px(this,1),0xCC000000);
+        }
+        if(toolbarCapsule!=null)toolbarCapsule.setBackground(
+                NativeTheme.glass(this,CONTROL_H/2,!ambientBackgroundEnabled));
     }
 
     private void restoreToolbarHomeSelection() {
@@ -442,13 +471,15 @@ public class LauncherActivity extends Activity {
                     LauncherActivity.this.onBackPressed();
                     return true;
                 }
+                public void appearanceHeader(SheetUi.Header header) {
+                    settingsHeader=header;settingsTitleView=header.title;
+                    refreshSettingsHeader();
+                }
                 public View remote() {return GlassRemotePanel.create(LauncherActivity.this);}
                 public void shown(boolean visible) {
                     restoreToolbarHomeSelection();
-                    if(shelf!=null)shelf.animate().alpha(visible?.66f:1f).setDuration(150).start();
-                    if(selectedAppName!=null)selectedAppName.animate().alpha(visible?.66f:1f).setDuration(150).start();
                     if(ringView!=null)ringView.setVisibility(View.INVISIBLE);
-                    setToolbarUnderSheet(visible);
+                    setHomeUnderSheet(visible);
                 }
             });
             root.addView(controlCenter);
@@ -461,10 +492,12 @@ public class LauncherActivity extends Activity {
         controlCenter.show(anchor,key,animate);
     }
 
-    /** The side sheet covers the toolbar's corner; fade the toolbar so its
-     *  icons don't show through the glass. */
-    private void setToolbarUnderSheet(boolean covered) {
+    /** Every side sheet sits on the same quiet Home: the shelf dims, and the
+     *  toolbar fades out so its icons don't show through the glass. */
+    private void setHomeUnderSheet(boolean covered) {
         if (toolbarCapsule != null) toolbarCapsule.animate().alpha(covered ? 0f : 1f).setDuration(150).start();
+        if (shelf != null) shelf.animate().alpha(covered ? .66f : 1f).setDuration(150).start();
+        if (selectedAppName != null) selectedAppName.animate().alpha(covered ? .66f : 1f).setDuration(150).start();
     }
 
     /** True while Control Center and the Bluetooth sheet hand over to each
@@ -824,14 +857,6 @@ public class LauncherActivity extends Activity {
      *  happens on the main UI thread (focus animator update listeners,
      *  {@link Activity#onConfigurationChanged}). */
     private boolean rootLocCached = false;
-    /** Scratch arrays used by {@link #anchorCardUnderGear} to read the
-     *  gear pill's and the root's on-screen positions. Promoted to
-     *  fields so the per-overlay-open path stays allocation-free —
-     *  matches the {@link #ringCellLoc} / {@link #menuCellLoc} pattern.
-     *  Anchor reads run only on the main thread so no synchronisation
-     *  is needed. */
-    private final int[]    anchorMbLoc      = new int[2];
-    private final int[]    anchorRootLoc    = new int[2];
     private       int      ringLayoutW      = 0;  // RingView box width (landscape banner + margin)
     private       int      ringLayoutH      = 0;  // RingView box height
     private       float    cachedIcyOffset  = 0f;
@@ -953,10 +978,9 @@ public class LauncherActivity extends Activity {
     // OK toggles the hidden flag, BACK returns to slot mode.
     private static final int            KEYMAP_MODE_HIDE   = 2;
     private int                         keymapMode          = KEYMAP_MODE_SLOTS;
-    private android.widget.LinearLayout keymapPickerView    = null;  // vertical wrapper for picker
-    private TextView                    keymapPickerTitle   = null;  // "Pick app for Red"
-    private android.widget.HorizontalScrollView keymapPickerHsv = null;
-    private android.widget.LinearLayout keymapPickerStrip   = null;  // horizontal app chips
+    private SheetUi.Header              keymapHeader        = null;  // names the list that is showing
+    private android.widget.ScrollView   keymapPickerScroll  = null;
+    private android.widget.LinearLayout keymapPickerStrip   = null;  // app rows
     private int                         keymapPickerIdx     = 0;     // 0 = "None" sentinel, 1..N = keymapPickerApps[i-1]
     private int                         keymapPickerLastIdx = -1;    // tracks last-painted selection so refresh only animates the two chips that changed
     private int                         keymapPickerSlotRow = 0;     // which slot row triggered the picker
@@ -997,8 +1021,6 @@ public class LauncherActivity extends Activity {
     // hidden chips render their label with a strike-through, so the user
     // can read the hidden flag at a glance in either selected or idle
     // state without breaking the picker's visual vocabulary.
-    private android.widget.LinearLayout keymapHideView    = null;
-    private TextView                    keymapHideTitle   = null;
     private android.widget.ScrollView   keymapHideScroll  = null;  // vertical list scroller (v1.5.0)
     private android.widget.LinearLayout keymapHideStrip   = null;  // vertical row list
     /** v1.5.x: the hidden-apps manager now lists ONLY hidden apps (OK unhides
@@ -1012,14 +1034,6 @@ public class LauncherActivity extends Activity {
     // Built-row count cached so we only rebuild the toggle rows when the
     // app list size actually changes between opens.
     private int                         keymapHideBuiltSize = -1;
-    // Set true whenever a slot row's text content (binding/label) might
-    // have changed. equalizeKeymapRowWidths is expensive (7 view measures)
-    // and was previously called on every UP/DOWN press — a no-op since
-    // text didn't change between presses. With this flag we only re-
-    // measure on the first refresh after the overlay opens, after a
-    // commit from the picker, or after a package broadcast invalidates
-    // the chip caches.
-    private boolean keymapRowsNeedEqualize = true;
     // Set true on every toggle; on overlay close we re-apply the filtered
     // list to the shelf only if anything actually changed during the
     // session (avoids a full shelf rebuild for read-only opens).
@@ -1048,7 +1062,7 @@ public class LauncherActivity extends Activity {
     private android.widget.LinearLayout settingsCard      = null;
     private TextView                    settingsTitleView = null;
     private android.widget.LinearLayout settingsColumn    = null;
-    private TextView                    settingsHintView  = null;
+    private SheetUi.Header              settingsHeader    = null;
     /** Selection cursor inside the panel — UP/DOWN cycle, OK activates. */
     private int                         settingsSelectedRow = 0;
     /** Prevents duplicate local-ADB operations while authorization or package
@@ -1173,10 +1187,17 @@ public class LauncherActivity extends Activity {
         }
     }
 
-    /** Remote-control hint for the current page. */
-    private int settingsPageHintRes() {
-        return settingsPage == SPAGE_APPEARANCE || settingsPage == SPAGE_WALLPAPER
-                ? R.string.settings_hint_adjust : R.string.settings_hint_open;
+    /** Line under the current page's title. */
+    private int settingsPageCaptionRes() {
+        switch (settingsPage) {
+            case SPAGE_APPEARANCE:
+            case SPAGE_WALLPAPER:      return R.string.settings_caption_adjust;
+            case SPAGE_APPS:           return R.string.settings_caption_apps;
+            case SPAGE_DEVICE:         return R.string.settings_caption_device;
+            case SPAGE_BACKUP:         return R.string.settings_caption_backup;
+            case SPAGE_LAUNCHER_SETUP: return R.string.settings_caption_launcher_setup;
+            default:                   return R.string.settings_caption_main;
+        }
     }
 
     /** Label resource for a row id. */
@@ -1228,6 +1249,7 @@ public class LauncherActivity extends Activity {
             || rowId == SR_FOCUS_BORDER
             || rowId == SR_FOCUS_COLOR
             || rowId == SR_FAVORITES_BACKGROUND
+            || rowId == SR_AMBIENT_BACKGROUND
             || rowId == SR_SYSTEM_WALLPAPER
             || rowId == SR_SLIDESHOW_FOLDER
             || rowId == SR_SLIDESHOW_DURATION
@@ -1238,30 +1260,38 @@ public class LauncherActivity extends Activity {
             || rowId == SR_WALLPAPER_MENU
             || rowId == SR_APPS_MENU
             || rowId == SR_DEVICE_MENU
-            || rowId == SR_BACKUP_MENU;
+            || rowId == SR_BACKUP_MENU
+            || rowId == SR_HIDE_APPS
+            || rowId == SR_KEYMAP;
     }
 
-    /** Widest state string an indicator row can show, used to reserve width at
-     *  build time so the live value never clips the label. */
-    private static String settingsIndicatorWidestText(int rowId) {
+    /** Icon for a category row; setting rows have none. */
+    private static int settingsRowIcon(int rowId) {
         switch (rowId) {
-            case SR_LAYOUT_COLUMNS:     return "< 7 >";
-            case SR_CARD_CORNER:        return "< 30% >";
-            case SR_FOCUS_BORDER:
-            case SR_FAVORITES_BACKGROUND: return "Off";
-            case SR_FOCUS_COLOR:        return "< Magenta >";
-            case SR_SLIDESHOW_FOLDER:   return "Not set";
-            case SR_SLIDESHOW_DURATION: return "< 1.5 min >";
-            case SR_SYSTEM_WALLPAPER:
-            case SR_SLIDESHOW_RESTART:  return "Off";
-            case SR_IDLE_HIDE:          return "< 5 min >";
-            case SR_LAUNCHER_SETUP_MENU: return "Working ›";
-            case SR_APPEARANCE_MENU:
-            case SR_WALLPAPER_MENU:
-            case SR_APPS_MENU:
-            case SR_DEVICE_MENU:
-            case SR_BACKUP_MENU:        return "›";
-            default:                    return "Full";
+            case SR_APPEARANCE_MENU:     return R.drawable.ic_feather_layout;
+            case SR_WALLPAPER_MENU:      return R.drawable.ic_feather_image;
+            case SR_APPS_MENU:           return R.drawable.ic_feather_grid;
+            case SR_DEVICE_MENU:         return R.drawable.ic_feather_home;
+            default:                     return 0;
+        }
+    }
+
+    /** True for rows that open another page. */
+    private static boolean settingsRowOpensPage(int rowId) {
+        return settingsRowHasSummary(rowId)
+                || rowId == SR_BACKUP_MENU || rowId == SR_LAUNCHER_SETUP_MENU
+                || rowId == SR_HIDE_APPS || rowId == SR_KEYMAP;
+    }
+
+    /** On/off state of a switch row, or null for every other row. */
+    private Boolean settingsRowChecked(int rowId) {
+        switch (rowId) {
+            case SR_FOCUS_BORDER:         return focusBorderEnabled;
+            case SR_FAVORITES_BACKGROUND: return favoritesBackground;
+            case SR_AMBIENT_BACKGROUND:   return ambientBackgroundEnabled;
+            case SR_SYSTEM_WALLPAPER:     return systemWallpaper;
+            case SR_SLIDESHOW_RESTART:    return slideshowRestart;
+            default:                      return null;
         }
     }
 
@@ -1302,7 +1332,7 @@ public class LauncherActivity extends Activity {
                     ? getString(R.string.settings_summary_no_folder)
                     : getString(R.string.settings_summary_slideshow,
                             compactDurationLabel(slideshowDurationSec));
-            return getString(R.string.settings_summary_wallpaper,
+            return idleHideSec <= 0 ? slideshow : getString(R.string.settings_summary_wallpaper,
                     slideshow, compactDurationLabel(idleHideSec));
         }
         if (rowId == SR_APPS_MENU) {
@@ -1316,18 +1346,16 @@ public class LauncherActivity extends Activity {
 
     /** Styled two-line label for a main category, or a normal one-line label. */
     private CharSequence settingsRowText(int rowId, boolean selected) {
-        String title = embeddedSettings && rowId==SR_APPEARANCE_MENU ? "Layout & style" : getString(settingsRowLabelRes(rowId));
+        String title = getString(settingsRowLabelRes(rowId));
         if (!settingsRowHasSummary(rowId)) return title;
         String summary = settingsCategorySummary(rowId);
         android.text.SpannableString text = new android.text.SpannableString(
                 title + "\n" + summary);
         int summaryStart = title.length() + 1;
-        text.setSpan(new android.text.style.RelativeSizeSpan(0.76f), summaryStart,
-                text.length(), android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
-        text.setSpan(new android.text.style.StyleSpan(Typeface.NORMAL), summaryStart,
-                text.length(), android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        text.setSpan(new android.text.style.RelativeSizeSpan(NativeTheme.CAPTION / NativeTheme.ROW),
+                summaryStart, text.length(), android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
         text.setSpan(new android.text.style.ForegroundColorSpan(
-                        selected ? 0xFF626268 : 0x99FFFFFF),
+                        selected ? NativeTheme.ON_SELECTED_DIM : NativeTheme.TEXT_DIM),
                 summaryStart, text.length(), android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
         return text;
     }
@@ -1515,7 +1543,6 @@ public class LauncherActivity extends Activity {
             // the next overlay open (whenever it happens) needs them.
             keymapPickerBuiltSize = -1;
             keymapHideBuiltSize   = -1;
-            keymapRowsNeedEqualize = true;
             // v1.4.3 audit: skip the deferred reconcile while the
             // activity is paused. The {@link #pkgChangedWhilePaused}
             // flag set above triggers the same reconcile in the next
@@ -2696,14 +2723,13 @@ public class LauncherActivity extends Activity {
         airBtn = null;
         mapperBtnView = null;
         settingsOverlay = null; settingsCard = null; settingsTitleView = null;
-        settingsColumn = null; settingsHintView = null;
+        settingsColumn = null; settingsHeader = null;
         folderPickerOverlay = null; folderPickerCard = null; folderPickerCol = null; folderPickerScroll = null;
         menuOverlay = null; menuHide = null; menuChangeIcon = null; menuResetIcon = null;
         menuRename = null; menuUninstall = null; menuAppInfo = null; menuMove = null;
         keymapOverlay = null; keymapColumn = null; keymapCard = null;
-        keymapPickerView = null; keymapPickerTitle = null;
-        keymapPickerHsv = null; keymapPickerStrip = null;
-        keymapHideView = null; keymapHideTitle = null;
+        keymapHeader = null;
+        keymapPickerScroll = null; keymapPickerStrip = null;
         keymapHideScroll = null; keymapHideStrip = null;
         super.onDestroy();
     }
@@ -2921,6 +2947,34 @@ public class LauncherActivity extends Activity {
         }
     }
 
+    /** Vertical centre of the top row: clock digits, toolbar, All apps title. */
+    private static final float HEADER_AXIS = 90;
+
+    /** Space right of the last tile column; the toolbar and the All apps hint
+     *  end on the same line. */
+    private int contentRightInset() {
+        return screenW - NativeTheme.px(this, At4kHomeLayout.CONTENT_MARGIN)
+                - At4kHomeLayout.rowWidthPx(layoutColumns, tileWpx, NativeTheme.px(this, At4kHomeLayout.TILE_SIDE));
+    }
+
+    /** Tray corner, concentric with the tiles inside it. */
+    private float trayCornerPx() {
+        return tileCornerPx + NativeTheme.px(this, At4kHomeLayout.TRAY_PADDING);
+    }
+
+    /** Size the tray (and the wallpaper blur under it) to its tiles. */
+    private void fitShelfTray(int count) {
+        int width = At4kHomeLayout.rowWidthPx(Math.min(count, layoutColumns), tileWpx,
+                NativeTheme.px(this, At4kHomeLayout.TILE_SIDE)) + NativeTheme.px(this, At4kHomeLayout.TRAY_PADDING) * 2;
+        for (View v : new View[]{shelf, favoritesBlurLayer}) {
+            if (v == null || v.getLayoutParams() == null) continue;
+            if (v.getBackground() != null) v.getBackground().setAlpha(count > 0 ? 255 : 0);
+            if (v.getLayoutParams().width == width) continue;
+            v.getLayoutParams().width = width;
+            v.requestLayout();
+        }
+    }
+
     private View buildLayout() {
         root = new FrameLayout(this);
         root.setLayoutParams(new ViewGroup.LayoutParams(MATCH, MATCH));
@@ -3003,7 +3057,8 @@ public class LauncherActivity extends Activity {
                 View.IMPORTANT_FOR_ACCESSIBILITY_NO);
         root.addView(drawerBlurLayer, new FrameLayout.LayoutParams(MATCH, MATCH));
 
-        final int favoritesMarginH = NativeTheme.px(this, 68);
+        final int margin = NativeTheme.px(this, At4kHomeLayout.CONTENT_MARGIN);
+        final int favoritesMarginH = margin - NativeTheme.px(this, At4kHomeLayout.TRAY_PADDING);
         final int favoritesBottom = NativeTheme.px(this, 49);
         if (favoritesBackground) {
             favoritesBlurLayer = new FavoritesBlurView(
@@ -3011,7 +3066,7 @@ public class LauncherActivity extends Activity {
                     favoritesMarginH,
                     Math.max(0, screenH - favoritesBottom - cellHpx));
             FrameLayout.LayoutParams blurLp = new FrameLayout.LayoutParams(MATCH, cellHpx);
-            blurLp.gravity = Gravity.BOTTOM;
+            blurLp.gravity = Gravity.BOTTOM | Gravity.LEFT;
             blurLp.setMargins(favoritesMarginH, 0, favoritesMarginH, favoritesBottom);
             favoritesBlurLayer.setLayoutParams(blurLp);
             root.addView(favoritesBlurLayer);
@@ -3029,102 +3084,54 @@ public class LauncherActivity extends Activity {
         shelf = new RecyclingShelfView(this);
         shelf.setId(R.id.favorites_bar);
         FrameLayout.LayoutParams shelfLp = new FrameLayout.LayoutParams(MATCH, cellHpx);
-        shelfLp.gravity = Gravity.BOTTOM;
+        shelfLp.gravity = Gravity.BOTTOM | Gravity.LEFT;
         shelfLp.setMargins(favoritesMarginH, 0, favoritesMarginH, favoritesBottom);
         shelf.setLayoutParams(shelfLp);
         if (favoritesBackground) {
             shelf.setBackground(new LiquidGlassDrawable(LiquidGlassDrawable.Style.SURFACE,
-                    NativeTheme.px(this, 29), density));
+                    trayCornerPx(), density));
         }
         shelf.setContentDescription(getString(R.string.cd_app_shelf));
         shelf.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_YES);
         root.addView(shelf);
 
         selectedAppName = new TextView(this);
-        selectedAppName.setTypeface(NativeTheme.light());
-        selectedAppName.setTextColor(0xFFF8F6FA);
-        selectedAppName.setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX, NativeTheme.px(this, 43));
+        selectedAppName.setTypeface(NativeTheme.regular());
+        selectedAppName.setTextColor(NativeTheme.TEXT);
+        selectedAppName.setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX, NativeTheme.textPx(this, NativeTheme.DISPLAY));
         selectedAppName.setIncludeFontPadding(false);
         selectedAppName.setSingleLine(true);
         selectedAppName.setEllipsize(android.text.TextUtils.TruncateAt.END);
-        FrameLayout.LayoutParams nameLp = new FrameLayout.LayoutParams(screenW - NativeTheme.px(this, 170), NativeTheme.px(this, 58));
+        FrameLayout.LayoutParams nameLp = new FrameLayout.LayoutParams(screenW - margin * 2, WRAP);
         nameLp.gravity = Gravity.BOTTOM | Gravity.START;
-        nameLp.setMarginStart(NativeTheme.px(this, 85));
+        nameLp.setMarginStart(margin);
         nameLp.bottomMargin = favoritesBottom + cellHpx + NativeTheme.px(this, 14);
         root.addView(selectedAppName, nameLp);
 
         clockView = new TextView(this);
-        // v1.4.9: the rounded "pill" plate is gone — the clock floats directly
-        // over the wallpaper as bare digits for a bigger, more minimal look. A
-        // soft drop shadow restores legibility on bright wallpapers (the job
-        // the plate used to do).
-        clockView.setShadowLayer(dp(6), 0, dp(2), 0xB3000000);
-        // No plate → only a small inset so the digits don't kiss the screen
-        // edge. The day/date line sits directly beneath the time.
-        clockView.setPadding(dp(2), 0, dp(2), 0);
         clockView.setIncludeFontPadding(false);
-        // Centre both lines so the day/date line sits centred directly under
-        // the time (left-alignment read as "off to the side"). Small positive
-        // inter-line gap so the second line sits cleanly below the time rather
-        // than riding up into its descenders.
         clockView.setGravity(Gravity.START);
-        clockView.setLineSpacing(dp(2), 1.0f);
+        clockView.setLineSpacing(NativeTheme.px(this, 2), 1.0f);
         clockView.setContentDescription(getString(R.string.cd_clock));
         clockView.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_YES);
         FrameLayout.LayoutParams clkLp = new FrameLayout.LayoutParams(WRAP, WRAP);
         clkLp.gravity = Gravity.TOP | Gravity.START;
-        // Mirror the toolbar's MARG_E (dp 16) on the start side, and use
-        // the same MARG_T (dp 14) on top, so the left-edge clock and the
-        // right-edge toolbar are visually symmetric.
-        clkLp.setMarginStart(NativeTheme.px(this, 76));
-        clkLp.topMargin = NativeTheme.px(this, 48);
-        clockView.setLayoutParams(clkLp);
-        clockView.setTextColor(Color.WHITE);
-        // Bigger, more modern clock now that the plate is gone (was 22 sp in a
-        // pill, then 38 sp). 44 sp in a light weight reads as a clean, modern
-        // time; the day/date line below renders at 0.40x via ClockFormatter.
+        // The digits are centred on the toolbar capsule's axis, and their ink
+        // (not their advance box) starts on the content margin.
+        clockView.setTypeface(NativeTheme.regular());
         clockView.setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX, NativeTheme.px(this, 68));
-        // sans-serif-medium for a bolder HH:mm that stays legible over light
-        // wallpapers. AM/PM (thin) and the date line (regular) set their own
-        // faces via ClockFormatter spans, so only the digits change.
-        clockView.setTypeface(NativeTheme.light());
-        clockView.setLetterSpacing(0.01f);
+        clockView.setTextColor(Color.WHITE);
+        final int digitBearing = NativeTheme.px(this, 68 * .033f);
+        clkLp.setMarginStart(margin - digitBearing);
+        clkLp.topMargin = NativeTheme.px(this, 41.5f);
+        clockFmt.setDateIndent(digitBearing - NativeTheme.px(this, 1));
+        clockView.setLayoutParams(clkLp);
         // If the user has the clock off, hide it before the first paint so
         // cold start never flashes a visible-then-hidden clock. {@link
         // #startClock} also enforces this on every resume, but doing it here
         // avoids the one-frame visibility flicker on slow-laying-out ROMs.
         if (!showClock) clockView.setVisibility(View.GONE);
         root.addView(clockView);
-
-        // Minimal-pill sizing. Earlier values (52 / 36 / 6 / 18 / 20) read
-        // chunky against the rest of the launcher's minimal identity; the
-        // smaller cluster sits more quietly in the top-right and gives the
-        // wallpaper more presence. Numbers below are tuned together:
-        //
-        //   BTN_VIEW_SZ — the layer/clip-outline diameter, which also caps
-        //                 the focused plate (drawn at scale 1.0). Picked so
-        //                 (BTN_VIEW_SZ * 1.04 focus-pop) is still well
-        //                 under the dp(48) "minimum touch target" guide
-        //                 only for layout-density purposes; the actual
-        //                 touch hit-test extends across the full layer box.
-        //   BTN_SZ      — semantic glyph hint passed to the factory. The
-        //                 factories don't read it directly (they size from
-        //                 getWidth/getHeight), but it pins intent for any
-        //                 future caller and keeps the public signature.
-        //   BTN_GAP     — tight cluster: 4 dp reads as "set" not "stack".
-        //   MARG_T/MARG_E — top-right corner inset, slightly tighter so
-        //                 the smaller buttons hug the screen edge.
-        //
-        // Color philosophy is unchanged: dark glass idle plate, frosted
-        // near-white focused plate, hairline white rim, glyph inverts on
-        // focus. See ToolbarStyle.makeBgIdlePaint / makeBgFocusPaint /
-        // makeRimPaint — every paint factory remains untouched, so the
-        // visual vocabulary is identical, just smaller.
-        final int BTN_SZ      = dp(28);
-        final int BTN_VIEW_SZ = dp(40);  // 1.04× focus pop = 41.6 dp; clip outline scales with the view
-        final int BTN_GAP     = dp(4);
-        final int MARG_T      = dp(14);
-        final int MARG_E      = dp(16);
 
         // Shared dim backdrop for the settings panel and the keymap card.
         // Added to root z-order BEFORE the toolbar pills so both modal
@@ -3154,10 +3161,11 @@ public class LauncherActivity extends Activity {
         hasBluetooth = getPackageManager().hasSystemFeature(PackageManager.FEATURE_BLUETOOTH);
         android.widget.LinearLayout controls = new android.widget.LinearLayout(this);
         controls.setGravity(Gravity.CENTER);
-        controls.setPadding(NativeTheme.px(this, 7), NativeTheme.px(this, 5), NativeTheme.px(this, 7), NativeTheme.px(this, 5));
-        controls.setBackground(NativeTheme.glass(this, 28, false));
+        final int controlInset = NativeTheme.px(this, CONTROL_INSET);
+        controls.setPadding(controlInset, controlInset, controlInset, controlInset);
         controls.setClipChildren(false);
         toolbarCapsule = controls;
+        applyHomeContrast();
         airBtn = nativeControl(R.drawable.ic_airplay, "AirPlay", () -> {
             if(AirPlayMonitorService.read(this).inSession())openAirPlayPlayer();
             else showControlCenter(airBtn, "airplay");
@@ -3168,7 +3176,7 @@ public class LauncherActivity extends Activity {
         for (int i=0;i<buttons.length;i++) {
             final int at=i;
             View button=buttons[i];
-            controls.addView(button, new android.widget.LinearLayout.LayoutParams(NativeTheme.px(this, 48), NativeTheme.px(this, 44)));
+            controls.addView(button, new android.widget.LinearLayout.LayoutParams(NativeTheme.px(this, 52), NativeTheme.px(this, CONTROL_H) - controlInset * 2));
             button.setOnKeyListener((v,k,e) -> {
                 if (e.getAction()!=KeyEvent.ACTION_DOWN) return false;
                 if(k==KeyEvent.KEYCODE_DPAD_LEFT || k==KeyEvent.KEYCODE_DPAD_RIGHT) {
@@ -3179,8 +3187,8 @@ public class LauncherActivity extends Activity {
                 return false;
             });
         }
-        FrameLayout.LayoutParams controlsLp = new FrameLayout.LayoutParams(WRAP, NativeTheme.px(this,56), Gravity.TOP | Gravity.END);
-        controlsLp.topMargin=NativeTheme.px(this,62);controlsLp.setMarginEnd(NativeTheme.px(this,76));
+        FrameLayout.LayoutParams controlsLp = new FrameLayout.LayoutParams(WRAP, NativeTheme.px(this,CONTROL_H), Gravity.TOP | Gravity.END);
+        controlsLp.topMargin=NativeTheme.px(this,HEADER_AXIS-CONTROL_H/2);controlsLp.setMarginEnd(contentRightInset());
         root.addView(controls, controlsLp);
         refreshAirState();
 
@@ -3206,9 +3214,9 @@ public class LauncherActivity extends Activity {
         cachedIcyOffset = bannerHpx / 2f;
         if (focusBorderEnabled) {
             int stroke = dp(RING_STROKE_DP);
-            int margin = dp(4);
-            ringLayoutW = tileWpx + stroke + margin * 2;
-            ringLayoutH = bannerHpx + stroke + margin * 2;
+            int ringMargin = dp(4);
+            ringLayoutW = tileWpx + stroke + ringMargin * 2;
+            ringLayoutH = bannerHpx + stroke + ringMargin * 2;
             ringView = new RingView(this, stroke, tileWpx, bannerHpx,
                     tileCornerPx, focusBorderColor);
             ringView.setLayoutParams(new FrameLayout.LayoutParams(ringLayoutW, ringLayoutH));
@@ -3271,216 +3279,70 @@ public class LauncherActivity extends Activity {
         android.widget.LinearLayout menuCol = new android.widget.LinearLayout(this);
         menuCol.setOrientation(android.widget.LinearLayout.VERTICAL);
         menuCol.setGravity(Gravity.CENTER_HORIZONTAL);
-        // Shared edge-glass slate: rounded panel fill with a bright upper
-        // rim/sheen fading to a quiet lower edge, plus standard padding and
-        // elevation. Same primitive as the settings card, built by
-        // EdgeGlassStyle so the two surfaces cannot drift apart.
-        menuCol.setPadding(dp(10),dp(10),dp(10),dp(10));
-        menuCol.setBackground(NativeTheme.glass(this,22,true));
-        menuCol.setElevation(dp(14));
+        // Rows sit inside the card on one shared inset, so the selected row's
+        // corner is concentric with the card's.
+        final int inset = NativeTheme.px(this, MENU_INSET);
+        menuCol.setPadding(inset, inset, inset, inset);
+        menuCol.setBackground(NativeTheme.glass(this, NativeTheme.R_ROW + MENU_INSET, true));
+        // Low: a taller shadow would fall across the tile's own artwork.
+        menuCol.setElevation(NativeTheme.px(this, 5));
+        // The panel is a little translucent, and unlike the side sheets this
+        // one has sharp app names behind it: close the last few percent.
+        android.graphics.drawable.GradientDrawable solid = new android.graphics.drawable.GradientDrawable();
+        solid.setColor(0xFF17181D);
+        solid.setCornerRadius(NativeTheme.px(this, NativeTheme.R_ROW + MENU_INSET));
+        menuOverlay.setBackground(solid);
 
-        // Each menu item gets its OWN GradientDrawable as background so the
-        // selected highlight is a rounded pill (not a flat rectangle, which
-        // is what the previous setBackgroundColor call produced — and what
-        // looked clipped against the card's rounded outer corner).
-        // updateMenuHighlight just mutates the colour on these existing
-        // drawables; the rounded shape is fixed at construction time.
-        final int itemRadius = EdgeGlassStyle.dp(density, EdgeGlassStyle.ROW_RADIUS_DP);
+        menuMove = menuRow(menuCol, R.string.menu_move, R.string.cd_move_app_position,
+                R.drawable.ic_menu_move, ReorderHost::onMenuMove);
+        menuHide = menuRow(menuCol, R.string.menu_hide, R.string.cd_hide_app,
+                R.drawable.ic_menu_hide, ReorderHost::onMenuHide);
+        menuChangeIcon = menuRow(menuCol, R.string.menu_change_icon, R.string.cd_change_app_icon,
+                R.drawable.ic_menu_change_icon, ReorderHost::onMenuChangeIcon);
+        menuResetIcon = menuRow(menuCol, R.string.menu_reset_icon, R.string.cd_reset_app_icon,
+                R.drawable.ic_menu_reset_icon, ReorderHost::onMenuResetIcon);
+        menuRename = menuRow(menuCol, R.string.menu_rename, R.string.cd_rename_app,
+                R.drawable.ic_menu_rename, ReorderHost::onMenuRename);
+        menuUninstall = menuRow(menuCol, R.string.menu_uninstall, R.string.cd_uninstall_app,
+                R.drawable.ic_menu_uninstall, ReorderHost::onMenuUninstall);
+        menuAppInfo = menuRow(menuCol, R.string.menu_app_info, R.string.cd_open_app_info,
+                R.drawable.ic_menu_app_info, ReorderHost::onMenuAppInfo);
 
-        menuHide = new TextView(this);
-        menuHide.setText(R.string.menu_hide);
-        menuHide.setTextColor(Color.WHITE);
-        menuHide.setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, 13);
-        menuHide.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
-        menuHide.setGravity(Gravity.CENTER);
-        menuHide.setPadding(dp(20), dp(11), dp(20), dp(11));
-        menuHide.setClickable(true);
-        menuHide.setFocusable(false);
-        menuHide.setContentDescription(getString(R.string.cd_hide_app));
-        android.graphics.drawable.GradientDrawable hBg =
-                new android.graphics.drawable.GradientDrawable();
-        hBg.setCornerRadius(itemRadius);
-        hBg.setColor(Color.TRANSPARENT);
-        menuHide.setBackground(hBg);
-        menuHide.setOnClickListener(v -> {
-            ReorderHost h = menuHost;
-            if (h != null) h.onMenuHide();
-        });
-
-        menuChangeIcon = new TextView(this);
-        menuChangeIcon.setText(R.string.menu_change_icon);
-        menuChangeIcon.setTextColor(Color.WHITE);
-        menuChangeIcon.setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, 13);
-        menuChangeIcon.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
-        menuChangeIcon.setGravity(Gravity.CENTER);
-        menuChangeIcon.setPadding(dp(20), dp(11), dp(20), dp(11));
-        menuChangeIcon.setClickable(true);
-        menuChangeIcon.setFocusable(false);
-        menuChangeIcon.setContentDescription(getString(R.string.cd_change_app_icon));
-        android.graphics.drawable.GradientDrawable cBg =
-                new android.graphics.drawable.GradientDrawable();
-        cBg.setCornerRadius(itemRadius);
-        cBg.setColor(Color.TRANSPARENT);
-        menuChangeIcon.setBackground(cBg);
-        menuChangeIcon.setOnClickListener(v -> {
-            ReorderHost h = menuHost;
-            if (h != null) h.onMenuChangeIcon();
-        });
-
-        menuResetIcon = new TextView(this);
-        menuResetIcon.setText(R.string.menu_reset_icon);
-        menuResetIcon.setTextColor(Color.WHITE);
-        menuResetIcon.setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, 13);
-        menuResetIcon.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
-        menuResetIcon.setGravity(Gravity.CENTER);
-        menuResetIcon.setPadding(dp(20), dp(11), dp(20), dp(11));
-        menuResetIcon.setClickable(true);
-        menuResetIcon.setFocusable(false);
-        menuResetIcon.setContentDescription(getString(R.string.cd_reset_app_icon));
-        android.graphics.drawable.GradientDrawable rBg =
-                new android.graphics.drawable.GradientDrawable();
-        rBg.setCornerRadius(itemRadius);
-        rBg.setColor(Color.TRANSPARENT);
-        menuResetIcon.setBackground(rBg);
-        menuResetIcon.setOnClickListener(v -> {
-            ReorderHost h = menuHost;
-            if (h != null) h.onMenuResetIcon();
-        });
-
-        menuRename = new TextView(this);
-        menuRename.setText(R.string.menu_rename);
-        menuRename.setTextColor(Color.WHITE);
-        menuRename.setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, 13);
-        menuRename.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
-        menuRename.setGravity(Gravity.CENTER);
-        menuRename.setPadding(dp(20), dp(11), dp(20), dp(11));
-        menuRename.setClickable(true);
-        menuRename.setFocusable(false);
-        menuRename.setContentDescription(getString(R.string.cd_rename_app));
-        android.graphics.drawable.GradientDrawable nBg =
-                new android.graphics.drawable.GradientDrawable();
-        nBg.setCornerRadius(itemRadius);
-        nBg.setColor(Color.TRANSPARENT);
-        menuRename.setBackground(nBg);
-        menuRename.setOnClickListener(v -> {
-            ReorderHost h = menuHost;
-            if (h != null) h.onMenuRename();
-        });
-
-        menuUninstall = new TextView(this);
-        menuUninstall.setText(R.string.menu_uninstall);
-        menuUninstall.setTextColor(0xFFFF6B6B);
-        menuUninstall.setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, 13);
-        menuUninstall.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
-        menuUninstall.setGravity(Gravity.CENTER);
-        menuUninstall.setPadding(dp(20), dp(11), dp(20), dp(11));
-        menuUninstall.setClickable(true);
-        menuUninstall.setFocusable(false);
-        menuUninstall.setContentDescription(getString(R.string.cd_uninstall_app));
-        android.graphics.drawable.GradientDrawable uBg =
-                new android.graphics.drawable.GradientDrawable();
-        uBg.setCornerRadius(itemRadius);
-        uBg.setColor(Color.TRANSPARENT);
-        menuUninstall.setBackground(uBg);
-        menuUninstall.setOnClickListener(v -> {
-            ReorderHost h = menuHost;
-            if (h != null) h.onMenuUninstall();
-        });
-
-        menuAppInfo = new TextView(this);
-        menuAppInfo.setText(R.string.menu_app_info);
-        menuAppInfo.setTextColor(Color.WHITE);
-        menuAppInfo.setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, 13);
-        menuAppInfo.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
-        menuAppInfo.setGravity(Gravity.CENTER);
-        menuAppInfo.setPadding(dp(20), dp(11), dp(20), dp(11));
-        menuAppInfo.setClickable(true);
-        menuAppInfo.setFocusable(false);
-        menuAppInfo.setContentDescription(getString(R.string.cd_open_app_info));
-        android.graphics.drawable.GradientDrawable iBg =
-                new android.graphics.drawable.GradientDrawable();
-        iBg.setCornerRadius(itemRadius);
-        iBg.setColor(Color.TRANSPARENT);
-        menuAppInfo.setBackground(iBg);
-        menuAppInfo.setOnClickListener(v -> {
-            ReorderHost h = menuHost;
-            if (h != null) h.onMenuAppInfo();
-        });
-
-        menuMove = new TextView(this);
-        menuMove.setText(R.string.menu_move);
-        menuMove.setTextColor(Color.WHITE);
-        menuMove.setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, 13);
-        menuMove.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
-        menuMove.setGravity(Gravity.CENTER);
-        menuMove.setPadding(dp(20), dp(11), dp(20), dp(11));
-        menuMove.setClickable(true);
-        menuMove.setFocusable(false);
-        menuMove.setContentDescription(getString(R.string.cd_move_app_position));
-        android.graphics.drawable.GradientDrawable mBg =
-                new android.graphics.drawable.GradientDrawable();
-        mBg.setCornerRadius(itemRadius);
-        mBg.setColor(Color.TRANSPARENT);
-        menuMove.setBackground(mBg);
-        menuMove.setOnClickListener(v -> {
-            ReorderHost h = menuHost;
-            if (h != null) h.onMenuMove();
-        });
-
-        // Vector icon before each left-aligned label (replacing the Unicode
-        // glyphs the labels used to carry). The icon is tinted with the row's
-        // text colour so it inverts with the selection pill (see
-        // updateMenuHighlight).
-        decorateMenuItem(menuHide,       R.drawable.ic_menu_hide);
-        decorateMenuItem(menuChangeIcon, R.drawable.ic_menu_change_icon);
-        decorateMenuItem(menuResetIcon,  R.drawable.ic_menu_reset_icon);
-        decorateMenuItem(menuRename,     R.drawable.ic_menu_rename);
-        decorateMenuItem(menuUninstall,  R.drawable.ic_menu_uninstall);
-        decorateMenuItem(menuAppInfo,    R.drawable.ic_menu_app_info);
-        decorateMenuItem(menuMove,       R.drawable.ic_menu_move);
-
-        // Dividers removed — the rounded-pill selection state is enough to
-        // separate items visually, and removing them gives a cleaner
-        // menu with no horizontal noise.
-        //
-        // Adaptive width: each item fills the column (MATCH_PARENT) and the
-        // column wraps its widest label, floored at MENU_MIN_WIDTH_DP. This
-        // replaces the old hard dp(140) per-item width so a long localized
-        // label ("Change icon") is no longer clipped and a short menu is no
-        // longer padded with dead space. Screen-edge clamping happens in
-        // showContextMenu via measured width.
-        menuCol.setMinimumWidth(EdgeGlassStyle.dp(density, EdgeGlassStyle.MENU_MIN_WIDTH_DP));
-        final int rowGap = EdgeGlassStyle.dp(density, EdgeGlassStyle.ROW_GAP_DP);
-        final int MP = android.widget.LinearLayout.LayoutParams.MATCH_PARENT;
-        android.widget.LinearLayout.LayoutParams itemLp0 =
-                new android.widget.LinearLayout.LayoutParams(MP, WRAP);
-        itemLp0.bottomMargin = rowGap;
-        android.widget.LinearLayout.LayoutParams itemLpChange =
-                new android.widget.LinearLayout.LayoutParams(MP, WRAP);
-        itemLpChange.bottomMargin = rowGap;
-        android.widget.LinearLayout.LayoutParams itemLpReset =
-                new android.widget.LinearLayout.LayoutParams(MP, WRAP);
-        itemLpReset.bottomMargin = rowGap;
-        android.widget.LinearLayout.LayoutParams itemLpRename =
-                new android.widget.LinearLayout.LayoutParams(MP, WRAP);
-        itemLpRename.bottomMargin = rowGap;
-        android.widget.LinearLayout.LayoutParams itemLp =
-                new android.widget.LinearLayout.LayoutParams(MP, WRAP);
-        itemLp.bottomMargin = rowGap;
-        menuCol.addView(menuMove, new android.widget.LinearLayout.LayoutParams(MP,WRAP));
-        menuCol.addView(menuHide, itemLp0);
-        menuCol.addView(menuChangeIcon, itemLpChange);
-        menuCol.addView(menuResetIcon, itemLpReset);
-        menuCol.addView(menuRename, itemLpRename);
-        menuCol.addView(menuUninstall, itemLp);
-        android.widget.LinearLayout.LayoutParams itemLp2 =
-                new android.widget.LinearLayout.LayoutParams(MP, WRAP);
-        itemLp2.bottomMargin = rowGap;
-        menuCol.addView(menuAppInfo,   itemLp2);
-
+        // As wide as the raised tile it belongs to (wider for a long label),
+        // so the two line up; showContextMenu clamps it to the screen.
+        menuCol.setMinimumWidth(Math.max(Math.round(tileWpx * FOCUS_SCALE),
+                EdgeGlassStyle.dp(density, EdgeGlassStyle.MENU_MIN_WIDTH_DP)));
 
         menuOverlay.addView(menuCol, new FrameLayout.LayoutParams(WRAP, WRAP));
         r.addView(menuOverlay);
+    }
+
+    private static final float MENU_INSET = 8, MENU_ROW_H = 54;
+
+    /** One app-menu row: icon, label, and the shared row plate behind them. */
+    private TextView menuRow(android.widget.LinearLayout column, int label, int description,
+                             int iconRes, java.util.function.Consumer<ReorderHost> action) {
+        TextView row = new TextView(this);
+        row.setText(label);
+        row.setContentDescription(getString(description));
+        row.setTypeface(NativeTheme.regular());
+        row.setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX, NativeTheme.textPx(this, NativeTheme.ROW));
+        row.setIncludeFontPadding(false);
+        row.setSingleLine(true);
+        row.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
+        row.setPaddingRelative(NativeTheme.px(this, 16), 0, NativeTheme.px(this, 20), 0);
+        row.setClickable(true);
+        row.setFocusable(false);
+        android.graphics.drawable.Drawable icon = loadPillIcon(iconRes);
+        if (icon != null) {
+            int size = NativeTheme.px(this, 22);
+            icon.setBounds(0, 0, size, size);
+            row.setCompoundDrawablesRelative(icon, null, null, null);
+            row.setCompoundDrawablePadding(NativeTheme.px(this, 14));
+        }
+        row.setOnClickListener(v -> { ReorderHost h = menuHost; if (h != null) action.accept(h); });
+        column.addView(row, new android.widget.LinearLayout.LayoutParams(MATCH, NativeTheme.px(this, MENU_ROW_H)));
+        return row;
     }
 
     void showContextMenu(View cell) {
@@ -3499,28 +3361,19 @@ public class LauncherActivity extends Activity {
         int packageActionVisibility = inputMode ? View.GONE : View.VISIBLE;
         menuUninstall.setVisibility(View.GONE);
         menuAppInfo.setVisibility(packageActionVisibility);
-        cell.getLocationOnScreen(menuCellLoc);
         FrameLayout r = root; if (r == null) return;
         r.getLocationOnScreen(menuRootLoc);
-        // Anchor to the cell's LAYOUT centre (where it ends up after the
-        // reorder-swap slide), not its current visual centre. The slide sets
-        // translationX = slidePx and animates back to 0 — getLocationOnScreen
-        // returns the post-translation visual position. If we anchored there,
-        // the menu would stick at the OLD cell position while the cell slides
-        // into the NEW one, ending up offset to one side of the moving icon.
-        // By subtracting translationX we anchor to the destination so the
-        // cell glides INTO the menu and they remain aligned.
-        // Scale is also applied around the centre pivot, so the layout centre
-        // = visual_top_left + width * scaleX / 2 (positionRing uses the same
-        // formula for the focus halo).
-        float sx = cell.getScaleX();
-        float tx = cell.getTranslationX();
-        float ty = cell.getTranslationY();
-        int cellCx    = (menuCellLoc[0] - menuRootLoc[0])
-                      + Math.round(cell.getWidth() * sx / 2f)
-                      - Math.round(tx);
-        int cellRelY  = (menuCellLoc[1] - menuRootLoc[1])
-                      - Math.round(ty);   // cell visual top in root coords, un-translated
+        // Anchor to where the cell rests in its parent, ignoring a running
+        // scale or slide, then work out where its raised tile ends up.
+        ((View) cell.getParent()).getLocationOnScreen(menuCellLoc);
+        int cellCx = menuCellLoc[0] - menuRootLoc[0] + cell.getLeft() + cell.getWidth() / 2;
+        boolean labelled = cell instanceof AppDrawer.DrawerCell;
+        float iconTop = labelled ? 0f : At4kHomeLayout.centeredTop(cell.getHeight(), bannerHpx);
+        float half = cell.getHeight() / 2f;
+        float middle = menuCellLoc[1] - menuRootLoc[1] + cell.getTop() + half - NativeTheme.px(this, 8);
+        int raisedTop = Math.round(middle + (iconTop - half) * FOCUS_SCALE);
+        // Below, the menu clears the tile's label as well.
+        int raisedBottom = Math.round(middle + (labelled ? half : iconTop + bannerHpx - half) * FOCUS_SCALE);
 
         int rW = r.getWidth()  > 0 ? r.getWidth()  : screenW;
         int rH = r.getHeight() > 0 ? r.getHeight() : screenH;
@@ -3530,22 +3383,15 @@ public class LauncherActivity extends Activity {
         int mw = menuOverlay.getMeasuredWidth();
         int mh = menuOverlay.getMeasuredHeight();
 
-        int iconTopInRoot = cellRelY + (int)(cachedIcyOffset - bannerHpx / 2f);
-        int iconBotInRoot = iconTopInRoot + bannerHpx;
-
-        // Prefer above the icon; fall back to below if it would clip the top
-        int menuY = iconTopInRoot - dp(6) - mh;
-        boolean menuAbove = true;
-        if (menuY < dp(8)) {
-            menuY = iconBotInRoot + dp(6);
-            menuAbove = false;
-        }
-        // Clamp so it never escapes the bottom either
-        menuY = Math.min(menuY, r.getHeight() - mh - dp(8));
-        menuY = Math.max(menuY, dp(8));
-
-        int menuX = cellCx - mw / 2;
-        menuX = Math.max(dp(8), Math.min(menuX, r.getWidth() - mw - dp(8)));
+        // Prefer above the tile, clear of the tray edge. Go below when that
+        // would clip the top or cut through the All apps title.
+        final int gap = NativeTheme.px(this, labelled ? 10 : 18), edge = NativeTheme.px(this, 24);
+        int menuY = raisedTop - gap - mh;
+        boolean fitsBelow = raisedBottom + gap + mh <= rH - edge;
+        boolean menuAbove = menuY >= (labelled && fitsBelow ? NativeTheme.px(this, 114) : edge);
+        if (!menuAbove) menuY = raisedBottom + gap;
+        menuY = Math.max(edge, Math.min(menuY, rH - mh - edge));
+        int menuX = Math.max(edge, Math.min(cellCx - mw / 2, rW - mw - edge));
 
         FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) menuOverlay.getLayoutParams();
         lp.leftMargin = menuX; lp.topMargin = menuY;
@@ -3583,17 +3429,16 @@ public class LauncherActivity extends Activity {
             menuOverlay.setScaleX(1f);
             menuOverlay.setScaleY(1f);
         }
-        for (TextView row : new TextView[]{menuMove,menuHide,menuAppInfo}) {
-            row.setTypeface(NativeTheme.regular());
-            row.setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX,NativeTheme.px(this,15));
-            row.setPadding(dp(15),dp(12),dp(15),dp(12));
-        }
+        // The menu can cover part of the big app name; half a word sticking
+        // out from under it is worse than none, and the tile says the same.
+        if (selectedAppName != null) selectedAppName.animate().alpha(0f).setDuration(120).start();
         updateMenuHighlight();
     }
 
     void hideContextMenu() {
         if (menuOverlay == null) return;
         if (menuOverlay.getVisibility() != View.VISIBLE) return;
+        if (selectedAppName != null && !idleHideActive) selectedAppName.animate().alpha(1f).setDuration(120).start();
         final FrameLayout fm = menuOverlay;
         fm.animate().cancel();
         fm.animate()
@@ -3644,55 +3489,26 @@ public class LauncherActivity extends Activity {
                 || menuRename == null || menuUninstall == null
                 || menuAppInfo == null || menuMove == null) return;
         int sel = h.menuSelection();
-        // Bright frosted-white pill for the selected item, mirroring the
-        // toolbar buttons & keymap rows. The selected item's text inverts
-        // to dark for contrast; Uninstall keeps its red identity.
-        final int hlWhite = EdgeGlassStyle.SELECTED_PILL;
-        setMenuItemBg(menuHide,       sel == RecyclingShelfView.MENU_HIDE        ? hlWhite : EdgeGlassStyle.ROW_IDLE_BG);
-        setMenuItemBg(menuChangeIcon, sel == RecyclingShelfView.MENU_CHANGE_ICON ? hlWhite : EdgeGlassStyle.ROW_IDLE_BG);
-        setMenuItemBg(menuResetIcon,  sel == RecyclingShelfView.MENU_RESET_ICON  ? hlWhite : EdgeGlassStyle.ROW_IDLE_BG);
-        setMenuItemBg(menuRename,     sel == RecyclingShelfView.MENU_RENAME      ? hlWhite : EdgeGlassStyle.ROW_IDLE_BG);
-        setMenuItemBg(menuUninstall,  sel == RecyclingShelfView.MENU_UNINSTALL   ? hlWhite : EdgeGlassStyle.ROW_IDLE_BG);
-        setMenuItemBg(menuAppInfo,    sel == RecyclingShelfView.MENU_APP_INFO    ? hlWhite : EdgeGlassStyle.ROW_IDLE_BG);
-        setMenuItemBg(menuMove,       sel == RecyclingShelfView.MENU_MOVE        ? hlWhite : EdgeGlassStyle.ROW_IDLE_BG);
-        menuHide      .setTextColor(sel == RecyclingShelfView.MENU_HIDE        ? EdgeGlassStyle.SELECTED_TEXT : 0xCCFFFFFF);
-        menuChangeIcon.setTextColor(sel == RecyclingShelfView.MENU_CHANGE_ICON ? EdgeGlassStyle.SELECTED_TEXT : 0xCCFFFFFF);
-        menuResetIcon .setTextColor(sel == RecyclingShelfView.MENU_RESET_ICON  ? EdgeGlassStyle.SELECTED_TEXT : 0xCCFFFFFF);
-        menuRename    .setTextColor(sel == RecyclingShelfView.MENU_RENAME      ? EdgeGlassStyle.SELECTED_TEXT : 0xCCFFFFFF);
-        menuUninstall .setTextColor(sel == RecyclingShelfView.MENU_UNINSTALL   ? EdgeGlassStyle.DESTRUCTIVE_SEL : EdgeGlassStyle.DESTRUCTIVE_IDLE);
-        menuAppInfo   .setTextColor(sel == RecyclingShelfView.MENU_APP_INFO    ? EdgeGlassStyle.SELECTED_TEXT : 0xCCFFFFFF);
-        menuMove      .setTextColor(sel == RecyclingShelfView.MENU_MOVE        ? EdgeGlassStyle.SELECTED_TEXT : 0xCCFFFFFF);
-        tintMenuIcon(menuHide); tintMenuIcon(menuChangeIcon); tintMenuIcon(menuResetIcon);
-        tintMenuIcon(menuRename); tintMenuIcon(menuUninstall); tintMenuIcon(menuAppInfo);
-        tintMenuIcon(menuMove);
+        paintMenuRow(menuMove,       sel == RecyclingShelfView.MENU_MOVE);
+        paintMenuRow(menuHide,       sel == RecyclingShelfView.MENU_HIDE);
+        paintMenuRow(menuChangeIcon, sel == RecyclingShelfView.MENU_CHANGE_ICON);
+        paintMenuRow(menuResetIcon,  sel == RecyclingShelfView.MENU_RESET_ICON);
+        paintMenuRow(menuRename,     sel == RecyclingShelfView.MENU_RENAME);
+        paintMenuRow(menuAppInfo,    sel == RecyclingShelfView.MENU_APP_INFO);
+        paintMenuRow(menuUninstall,  sel == RecyclingShelfView.MENU_UNINSTALL);
+        // Uninstall keeps its red identity in both states.
+        menuUninstall.setTextColor(sel == RecyclingShelfView.MENU_UNINSTALL
+                ? EdgeGlassStyle.DESTRUCTIVE_SEL : EdgeGlassStyle.DESTRUCTIVE_IDLE);
+        menuUninstall.setCompoundDrawableTintList(menuUninstall.getTextColors());
     }
 
-    /** Give a context-menu row its leading icon and left-aligned label. */
-    private void decorateMenuItem(TextView tv, int iconRes) {
-        tv.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
-        android.graphics.drawable.Drawable d = loadPillIcon(iconRes);
-        if (d != null) {
-            int sz = dp(16);
-            d.setBounds(0, 0, sz, sz);
-            tv.setCompoundDrawablesRelative(d, null, null, null);
-            tv.setCompoundDrawablePadding(dp(12));
-        }
-        tintMenuIcon(tv);
-    }
-
-    /** Match a row's icon to its current text colour. */
-    private static void tintMenuIcon(TextView tv) {
-        tv.setCompoundDrawableTintList(
-                android.content.res.ColorStateList.valueOf(tv.getCurrentTextColor()));
-    }
-
-    /** Switches a menu item between its clear idle state and the glass
-     *  selection plate, reusing the item's drawable so moves don't allocate. */
-    private void setMenuItemBg(TextView tv, int color) {
-        boolean selected = color == EdgeGlassStyle.SELECTED_PILL;
-        NativeTheme.setRow(tv, selected, 16);
-        // Idle items stay clear, as before; only the selection is a plate.
-        if (!selected && color == EdgeGlassStyle.ROW_IDLE_BG) tv.getBackground().setAlpha(0);
+    /** Clear while idle, the solid shared plate when selected. The row's
+     *  drawable is reused, so moving through the menu does not allocate one. */
+    private static void paintMenuRow(TextView row, boolean selected) {
+        NativeTheme.setRow(row, selected, NativeTheme.R_ROW);
+        if (!selected) row.getBackground().setAlpha(0);
+        row.setTextColor(selected ? NativeTheme.ON_SELECTED : NativeTheme.TEXT);
+        row.setCompoundDrawableTintList(row.getTextColors());
     }
 
     private View buildNetBtn(int sz) {
@@ -4402,10 +4218,10 @@ public class LauncherActivity extends Activity {
                     RingView rv = ringView;
                     if (rv != null) rv.setVisibility(View.INVISIBLE);
                     ensureOverlayBackdropVisible();
-                    setToolbarUnderSheet(true);
+                    setHomeUnderSheet(true);
                 }
                 @Override public void onPanelHidden() {
-                    setToolbarUnderSheet(false);
+                    setHomeUnderSheet(false);
                     restoreToolbarHomeSelection();
                     dismissOverlayBackdropIfIdle();
                     if(resumeControlsAfterBluetooth) {
@@ -4458,7 +4274,7 @@ public class LauncherActivity extends Activity {
             super(context);
             this.sourceLeft = sourceLeft;
             this.sourceTop = sourceTop;
-            this.cornerRadius = Math.round(bannerHpx * 0.22f);
+            this.cornerRadius = trayCornerPx();
             setWillNotDraw(false);
             setClipToOutline(true);
             setOutlineProvider(new ViewOutlineProvider() {
@@ -4542,7 +4358,7 @@ public class LauncherActivity extends Activity {
         private float lastTouchX;
         private int   scrollX     = 0;
         private int   totalW      = 0;
-        private int   centerX     = 0;
+        private final int centerX;   // lead-in before the first stride
         private boolean needsRefill = false;
         // sidePad — half-stride gutter on each side of every cell (cellW + 2*sidePad = stride)
         // edgePad — buffer kept between the focused cell and the viewport edge
@@ -4642,7 +4458,10 @@ public class LauncherActivity extends Activity {
             scroller = new OverScroller(ctx, SCROLL_EASE);
             cellW   = tileWpx;
             cellH   = cellHpx;
-            sidePad = NativeTheme.px(LauncherActivity.this, 13);
+            sidePad = NativeTheme.px(LauncherActivity.this, At4kHomeLayout.TILE_SIDE);
+            // The first tile sits one tray padding in, which puts it exactly
+            // over the first column of All apps.
+            centerX = NativeTheme.px(LauncherActivity.this, At4kHomeLayout.TRAY_PADDING) - sidePad;
             edgePad = NativeTheme.px(LauncherActivity.this, 25);
             stride  = cellW + sidePad * 2;
             setFocusable(false);
@@ -4804,7 +4623,6 @@ public class LauncherActivity extends Activity {
                 // third class of mutation that needs the same nudge.
                 LauncherActivity.this.keymapHideBuiltSize    = -1;
                 LauncherActivity.this.keymapPickerBuiltSize  = -1;
-                LauncherActivity.this.keymapRowsNeedEqualize = true;
             }
             dragIndex    = targetIdx;
             focusedIndex = dragIndex;
@@ -4871,6 +4689,7 @@ public class LauncherActivity extends Activity {
                 CellView cell = attached.valueAt(i);
                 cell.setAlpha(reorderMode && idx != dragIndex
                         ? REORDER_DIM_ALPHA : 1f);
+                if (reorderMode) cell.showRaised(idx == dragIndex);
             }
             int targetIdx = reorderMode ? dragIndex : focusedIndex;
             CellView focused = attached.get(targetIdx);
@@ -4895,8 +4714,6 @@ public class LauncherActivity extends Activity {
         }
 
         @Override protected void onLayout(boolean changed, int l, int t, int r, int b) {
-            int w = r - l;
-            if (w > 0) centerX = (totalW < w) ? (w - totalW) / 2 : dp(24);
             if (changed || needsRefill) { needsRefill = false; fillVisible(); }
         }
 
@@ -4987,7 +4804,8 @@ public class LauncherActivity extends Activity {
             if (apps != null && !apps.isEmpty()) displayed.addAll(apps);
             if (displayed.isEmpty()) { focusedIndex = 0; scrollX = 0; }
             else                     focusedIndex = AppOrder.keepIndexFor(displayed, keepPkg, keepIdx, oldSize);
-            totalW = displayed.size() * stride; centerX = 0; needsRefill = true;
+            totalW = displayed.size() * stride; needsRefill = true;
+            fitShelfTray(displayed.size());
             requestLayout();
             for (AppInfo app : displayed) preWarmBanner(app);
             final int targetIdx = focusedIndex;
@@ -5209,36 +5027,21 @@ public class LauncherActivity extends Activity {
 
         @Override protected void onSizeChanged(int w, int h, int ow, int oh) {
             super.onSizeChanged(w, h, ow, oh);
-            if (w > 0) centerX = (totalW < w) ? (w - totalW) / 2 : dp(24);
             repositionAttached(); fillVisible();
         }
 
         private int cellLeft(int i) { return centerX + i * stride + sidePad - scrollX; }
 
-        /** Maximum legal scrollX. Includes symmetric end-padding equal to
-         *  centerX (= dp(24) when content overflows) so the LAST cell on the
-         *  right is always rendered with the same gutter as the first cell
-         *  on the left. The previous formula `totalW - getWidth()` ignored
-         *  the right gutter and clipped the trailing cell by ~dp(14) — the
-         *  "last app gets cropped on the right side" bug.
-         *
-         *  Math (overflow case, centerX = dp(24), sidePad = dp(10)):
-         *    last_right_in_world = centerX + (n-1)*stride + sidePad + cellW
-         *                        = centerX + n*stride - sidePad
-         *                        = centerX + totalW - sidePad
-         *    we want: scrollXMax + getWidth() ≥ last_right_in_world + centerX
-         *    →        scrollXMax = totalW + 2*centerX - sidePad - getWidth()
-         *
-         *  Fits-case (centerX = (w - totalW)/2): the formula evaluates to
-         *  -sidePad which clamps to 0 — no scroll allowed when content fits. */
+        /** Maximum legal scrollX: the last cell keeps the same gutter on the
+         *  right as the first one has on the left. Zero while the row fits,
+         *  because the tray is sized to its tiles. */
         private int scrollXMax() {
-            return Math.max(0, totalW + 2 * centerX - sidePad - getWidth());
+            return Math.max(0, totalW + 2 * centerX - getWidth());
         }
 
         private void fillVisible() {
             int w = getWidth();
             if (w == 0 || displayed.isEmpty()) return;
-            if (centerX == 0) centerX = (totalW < w) ? (w - totalW) / 2 : dp(24);
             int first = Math.max(0, (scrollX - centerX) / stride - BUFFER);
             int last  = Math.min(displayed.size() - 1, (scrollX + w - centerX) / stride + BUFFER);
             for (int i = attached.size() - 1; i >= 0; i--) {
@@ -5491,20 +5294,14 @@ public class LauncherActivity extends Activity {
             private boolean suppressCenterUntilUp = false;
 
             private final Paint   phRing;
-            private final Paint   labelPaint;
             private final Paint   iconPaint;
-            private final TextPaint labelTp;
             private final int     bannerW;
             private final int     bannerH;
             private final float   bannerCorner;
             private final float   phStroke;
-            private final float   labelOffsetY;
-            private final float   labelMaxWInset;
             private final float   icyOffset;
             private final float   focusShadowZ;
             private final RectF   phRect       = new RectF();
-            private       String  labelStr     = "";
-            private       String  labelDisplay = "";
 
             // Pre-allocated focus-tween update listener — reused across every
             // focus animation so we don't churn a fresh lambda (with its
@@ -5521,8 +5318,6 @@ public class LauncherActivity extends Activity {
                 bannerH        = bannerHpx;
                 bannerCorner   = tileCornerPx;
                 phStroke       = dp(1);
-                labelOffsetY   = bannerH / 2f + dp(16);  // label below the banner
-                labelMaxWInset = dp(6);
                 icyOffset      = At4kHomeLayout.centeredTop(cellH, bannerH) + bannerH / 2f;
                 focusShadowZ   = dp(FOCUS_SHADOW_Z_DP);
                 // Favorites do not draw labels, so center the 5:3 card within
@@ -5534,17 +5329,6 @@ public class LauncherActivity extends Activity {
                 phRing.setStrokeWidth(phStroke);
 
                 iconPaint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
-
-                labelPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
-                labelPaint.setColor(Color.WHITE);
-                labelPaint.setTextSize(dp(11));
-                labelPaint.setTypeface(Typeface.create("sans-serif", Typeface.NORMAL));
-                labelPaint.setTextAlign(Paint.Align.CENTER);
-                labelPaint.setShadowLayer(dp(4), 0, dp(1), 0xCC000000);
-                labelPaint.setLetterSpacing(0.02f);
-                labelPaint.setFakeBoldText(false);                       // match the drawer: slightly heavier app name
-
-                labelTp = new TextPaint(labelPaint);
 
                 setFocusable(true); setFocusableInTouchMode(true);
                 setClickable(true); setWillNotDraw(false);
@@ -5873,28 +5657,6 @@ public class LauncherActivity extends Activity {
                 float icy = icyOffset;
 
                 drawIcon(canvas, cx, icy);
-
-                // Show label: always for focused+normal, always for drag target in reorder.
-                //
-                // The !rebuildingApps guard closes a gap the ring-position
-                // fix above doesn't: isFocused() reads real, low-level
-                // Android focus state directly, completely bypassing
-                // CellView's own OnFocusChangeListener (and therefore the
-                // rebuildingApps suppression inside it). During the
-                // teardown-and-rebuild window the platform can genuinely,
-                // if transiently, hand real focus to some other still-
-                // attached cell as a side effect of the GONE calls -- the
-                // ring correctly ignores that now, but onDraw() doesn't go
-                // through the listener at all, so isFocused() would still
-                // honestly report "yes" for whichever cell the platform
-                // picked and draw ITS label for a frame: a small, fast
-                // label flash on the wrong cell with the ring itself
-                // staying put. Suppressing the label the same way the ring
-                // is suppressed -- for the identical window, using the
-                // identical flag -- closes this the same way.
-                // The bottom favorites bar is intentionally label-free so the
-                // wallpaper remains the dominant default-home surface. The
-                // selected app name appears only after entering the lower grid.
             }
 
             private void drawIcon(Canvas canvas, float cx, float icy) {
@@ -5915,13 +5677,19 @@ public class LauncherActivity extends Activity {
 
 
             void syncFocusedVisual() {
-                if (!isFocused()) return;
+                if (isFocused()) showRaised(true);
+            }
+
+            /** Snap to the raised or resting state. The focus listener does
+             *  not animate while the menu or a move is active, so the raised
+             *  tile is kept on the app being acted on here. */
+            void showRaised(boolean raised) {
                 animate().cancel();
                 animate().setUpdateListener(null);
-                setScaleX(FOCUS_SCALE);
-                setScaleY(FOCUS_SCALE);
-                setTranslationZ(focusShadowZ);
-                setTranslationY(-NativeTheme.px(LauncherActivity.this, 8));
+                setScaleX(raised ? FOCUS_SCALE : 1f);
+                setScaleY(raised ? FOCUS_SCALE : 1f);
+                setTranslationZ(raised ? focusShadowZ : 0f);
+                setTranslationY(raised ? -NativeTheme.px(LauncherActivity.this, 8) : 0f);
             }
 
             @Override public void setIconBitmap(Bitmap bmp) { iconBitmap = bmp; if(isFocused())updateSelectedApp(boundApp,bmp); invalidate(); }
@@ -5931,32 +5699,8 @@ public class LauncherActivity extends Activity {
             @Override public boolean iconTargetVisible() { return getVisibility() == View.VISIBLE; }
 
             void bind(AppInfo app, int index) {
-                boolean labelChanged = !app.label.equals(labelStr);
-                boundApp = app; boundIndex = index; labelStr = app.label;
+                boundApp = app; boundIndex = index;
                 setContentDescription(app.label);
-                if (labelChanged) {
-                    // Reuse the per-AppInfo memoised display label when one
-                    // sibling cell has already computed it. The width budget
-                    // (cell width − inset), the label text size, and the
-                    // typeface are constant for the activity's lifetime, so
-                    // the truncated string is byte-identical for every cell
-                    // that ever renders this app — only the first bind pays
-                    // the measure + (on overflow) the ellipsize allocation.
-                    // A recycled cell scrolling back onto an app it showed a
-                    // moment ago during a fling now reads the cache instead
-                    // of re-measuring + re-allocating on the scroll hot path.
-                    // {@link AppInfo#displayLabel} is cleared on a density /
-                    // font-scale change so the truncation stays correct.
-                    String disp = app.displayLabel;
-                    if (disp == null) {
-                        float maxW = bannerW - labelMaxWInset;
-                        disp = labelPaint.measureText(labelStr) > maxW
-                                ? TextUtils.ellipsize(labelStr, labelTp, maxW, TextUtils.TruncateAt.END).toString()
-                                : labelStr;
-                        app.displayLabel = disp;
-                    }
-                    labelDisplay = disp;
-                }
                 Bitmap cached = bannerCache != null ? bannerCache.get(app.packageName) : null;
                 if (cached != null) {
                     if (cached != iconBitmap) { iconBitmap = cached; invalidate(); }
@@ -6015,7 +5759,7 @@ public class LauncherActivity extends Activity {
         private final int cellW, cellH, sidePad, stride, rowGap, rowStride, topPad, bottomPad;
         /** Rows kept fully on screen; the next row peeks under the bottom fade. */
         private final int visibleRows;
-        private int gridLeft = 0;   // left edge of the centred grid block (rows 1+)
+        private final int gridLeft;   // left edge of every row, before sidePad
         private int scrollY  = 0;
         private int contentH = 0;
 
@@ -6053,22 +5797,30 @@ public class LauncherActivity extends Activity {
         private final Paint drawerFadePaint = new Paint();
         AppDrawer(Context ctx) {
             super(ctx);
-            drawerTitlePaint.setColor(0xFFF8F6FA);
-            drawerTitlePaint.setTextSize(NativeTheme.px(LauncherActivity.this,40));
-            drawerTitlePaint.setTypeface(NativeTheme.light());
-            drawerCountPaint.setColor(0x99F8F6FA);
-            drawerCountPaint.setTextSize(NativeTheme.px(LauncherActivity.this,15));
+            drawerTitlePaint.setColor(NativeTheme.TEXT);
+            drawerTitlePaint.setTextSize(NativeTheme.textPx(LauncherActivity.this,NativeTheme.DISPLAY));
+            drawerTitlePaint.setTypeface(NativeTheme.regular());
+            drawerCountPaint.setColor(0xCCF6F5F8);
+            drawerCountPaint.setTextSize(NativeTheme.textPx(LauncherActivity.this,NativeTheme.BODY));
             drawerCountPaint.setTypeface(NativeTheme.regular());
             scroller = new OverScroller(ctx, SCROLL_EASE);
             cellW     = tileWpx;
-            cellH     = bannerHpx + NativeTheme.px(LauncherActivity.this, 32);
-            sidePad   = NativeTheme.px(LauncherActivity.this, 13);
+            // Tile, a 12-unit gap, then one line of label.
+            cellH     = bannerHpx + NativeTheme.px(LauncherActivity.this, 12)
+                    + NativeTheme.textPx(LauncherActivity.this, NativeTheme.BODY);
+            sidePad   = NativeTheme.px(LauncherActivity.this, At4kHomeLayout.TILE_SIDE);
+            gridLeft  = NativeTheme.px(LauncherActivity.this, At4kHomeLayout.CONTENT_MARGIN) - sidePad;
             stride    = cellW + sidePad * 2;
-            rowGap    = NativeTheme.px(LauncherActivity.this, 8);
+            // Twice the tile-to-label gap and more, so a label always reads
+            // as belonging to the tile above it, even when the one below lifts.
+            rowGap    = NativeTheme.px(LauncherActivity.this, 30);
             rowStride = cellH + rowGap;
             topPad    = NativeTheme.px(LauncherActivity.this, 150);
             bottomPad = NativeTheme.px(LauncherActivity.this, 120);
             visibleRows = Math.max(2, (screenH - topPad) / rowStride);
+            titleW = drawerTitlePaint.measureText(TITLE);
+            hintW = drawerCountPaint.measureText(HINT);
+            titleInk = inkLeft(drawerTitlePaint, TITLE);
             applyVeil();
             setFocusable(false);
             setClickable(true);
@@ -6193,8 +5945,10 @@ public class LauncherActivity extends Activity {
             if (apps != null && !apps.isEmpty()) displayed.addAll(apps);
             if (displayed.isEmpty()) { focusedIndex = 0; scrollY = 0; }
             else focusedIndex = AppOrder.keepIndexFor(displayed, keepPkg, keepIdx, oldSize);
+            countText = displayed.size() == 1 ? "1 app" : displayed.size() + " apps";
             recomputeContentHeight();
             requestLayout();
+            invalidate();
             // No eager pre-warm of the whole list: banner tiles are heavier
             // than chip icons, so cells load their banner lazily on bind
             // (visible rows only) via loadBannerAsync — fillVisible warms more
@@ -6254,15 +6008,12 @@ public class LauncherActivity extends Activity {
         }
 
         @Override protected void onLayout(boolean changed, int l, int t, int r, int b) {
-            int w = r - l;
-            if (w > 0) gridLeft = Math.max(dp(24), (w - layoutColumns * stride) / 2);
             scrollY = clampScrollY(scrollY);
             fillVisible();
         }
 
         @Override protected void onSizeChanged(int w, int h, int ow, int oh) {
             super.onSizeChanged(w, h, ow, oh);
-            if (w > 0) gridLeft = Math.max(dp(24), (w - layoutColumns * stride) / 2);
             recomputeContentHeight();
             repositionAttached(); fillVisible();
         }
@@ -6275,20 +6026,23 @@ public class LauncherActivity extends Activity {
         @Override protected void onDraw(Canvas canvas) {
             super.onDraw(canvas);
             int left = gridLeft + sidePad;
-            int baseline = NativeTheme.px(LauncherActivity.this, 98);
-            canvas.drawText("All apps", left, baseline, drawerTitlePaint);
-            String count = displayed.size() == 1 ? "1 app" : displayed.size() + " apps";
-            float titleW = drawerTitlePaint.measureText("All apps");
-            canvas.drawText(count, left + titleW + NativeTheme.px(LauncherActivity.this, 16), baseline, drawerCountPaint);
-            String hint = "Hold OK to move or hide";
-            canvas.drawText(hint, getWidth() - left - drawerCountPaint.measureText(hint), baseline, drawerCountPaint);
+            // Capitals are centred on the axis the clock and toolbar use.
+            float baseline = NativeTheme.px(LauncherActivity.this, HEADER_AXIS) + drawerTitlePaint.getTextSize() * .35f;
+            canvas.drawText(TITLE, left - titleInk, baseline, drawerTitlePaint);
+            canvas.drawText(countText, left + titleW + NativeTheme.px(LauncherActivity.this, 18), baseline, drawerCountPaint);
+            canvas.drawText(HINT, getWidth() - contentRightInset() - hintW, baseline, drawerCountPaint);
         }
+        private static final String TITLE = "All apps", HINT = "Hold OK to move or hide";
+        private String countText = "";
+        private float titleW, hintW;
+        private int titleInk;
 
         private final FadingEdges.Content gridContent=this::drawGridChildren;
         private void drawGridChildren(Canvas canvas){super.dispatchDraw(canvas);}
         @Override protected void dispatchDraw(Canvas canvas) {
-            int top=topPad-NativeTheme.px(LauncherActivity.this,14);
-            int fade=NativeTheme.px(LauncherActivity.this,26);
+            // The fade ends above the first visible row, lifted tile included.
+            int top=topPad-NativeTheme.px(LauncherActivity.this,30);
+            int fade=NativeTheme.px(LauncherActivity.this,14);
             int bottomFade=NativeTheme.px(LauncherActivity.this,70);
             if(topFadeShader==null || fadeHeight!=getHeight()){
                 fadeHeight=getHeight();
@@ -6304,23 +6058,10 @@ public class LauncherActivity extends Activity {
         private Shader topFadeShader, bottomFadeShader;
         private int fadeHeight;
 
-        private int rowLeftPad(int row, int len) {
-            int hc = hc();
-            if (hc > 0 && row == 0) {
-                // Home row: centre its (≤ COLS) cells within the view width,
-                // pixel-mirroring the bottom home shelf's centring.
-                int w = getWidth() > 0 ? getWidth() : screenW;
-                return Math.max(dp(24), (w - len * stride) / 2);
-            }
-            return gridLeft;   // rows 1+ left-aligned at the centred block edge
-        }
-
+        /** Every row, the home row included, shares one column grid. */
         private int cellLeft(int index) {
-            int hc = hc();
-            int row = HomeDrawerModel.rowOf(layoutColumns, index, hc);
-            int col = HomeDrawerModel.colOf(layoutColumns, index, hc);
-            int len = HomeDrawerModel.rowLength(layoutColumns, row, displayed.size(), hc);
-            return rowLeftPad(row, len) + col * stride + sidePad;
+            int col = HomeDrawerModel.colOf(layoutColumns, index, hc());
+            return gridLeft + col * stride + sidePad;
         }
         private int cellTop(int index) {
             int row = HomeDrawerModel.rowOf(layoutColumns, index, hc());
@@ -6680,9 +6421,15 @@ public class LauncherActivity extends Activity {
         private void syncReorderDimming() {
             for (int i = 0; i < attached.size(); i++) {
                 int idx = attached.keyAt(i);
-                attached.valueAt(i).setAlpha(reorderMode && idx != dragIndex
+                DrawerCell cell = attached.valueAt(i);
+                cell.setAlpha(reorderMode && idx != dragIndex
                         ? REORDER_DIM_ALPHA : 1f);
+                if (reorderMode) cell.showRaised(idx == dragIndex);
             }
+            // A touch long-press can open the menu on a tile that was not
+            // focused; the keys must act on, and the lift show, that tile.
+            DrawerCell target = reorderMode ? attached.get(dragIndex) : null;
+            if (target != null && !target.isFocused()) target.requestFocus();
         }
 
         /** Stage-2 entry: hide the menu; D-pad now performs 2-D moves. */
@@ -6870,7 +6617,8 @@ public class LauncherActivity extends Activity {
                 bannerH        = bannerHpx;
                 bannerCorner   = tileCornerPx;
                 phStroke       = dp(1);
-                labelOffsetY   = bannerH / 2f + dp(16);
+                labelOffsetY   = bannerH / 2f + NativeTheme.px(LauncherActivity.this, 12)
+                        + NativeTheme.textPx(LauncherActivity.this, NativeTheme.BODY) * .72f;
                 labelMaxWInset = dp(6);
                 icyOffset      = bannerH / 2f;
                 focusShadowZ   = dp(FOCUS_SHADOW_Z_DP);
@@ -6883,13 +6631,10 @@ public class LauncherActivity extends Activity {
                 iconPaint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
 
                 labelPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
-                labelPaint.setColor(Color.WHITE);                       // white — visible over the frosted blur
-                labelPaint.setTextSize(dp(11));
+                labelPaint.setColor(NativeTheme.TEXT);
+                labelPaint.setTextSize(NativeTheme.textPx(LauncherActivity.this, NativeTheme.BODY));
                 labelPaint.setTypeface(NativeTheme.regular());
                 labelPaint.setTextAlign(Paint.Align.CENTER);
-                labelPaint.setShadowLayer(dp(4), 0, dp(1), 0xCC000000);  // dark halo keeps white legible
-                labelPaint.setLetterSpacing(0.02f);
-                labelPaint.setFakeBoldText(false);                        // slightly heavier stroke (free at draw time)
                 labelTp = new TextPaint(labelPaint);
 
                 setFocusable(true); setFocusableInTouchMode(true);
@@ -7078,6 +6823,15 @@ public class LauncherActivity extends Activity {
                 });
             }
 
+            void showRaised(boolean raised) {
+                animate().cancel();
+                animate().setUpdateListener(null);
+                setScaleX(raised ? FOCUS_SCALE : 1f);
+                setScaleY(raised ? FOCUS_SCALE : 1f);
+                setTranslationZ(raised ? focusShadowZ : 0f);
+                setTranslationY(raised ? -NativeTheme.px(LauncherActivity.this, 8) : 0f);
+            }
+
             @Override public void setIconBitmap(Bitmap bmp) { iconBitmap = bmp; if(isFocused())updateSelectedApp(boundApp,bmp); invalidate(); }
             @Override public String  iconTargetPackage() { return boundApp != null ? boundApp.packageName : null; }
             @Override public boolean iconTargetVisible() { return getVisibility() == View.VISIBLE; }
@@ -7103,7 +6857,7 @@ public class LauncherActivity extends Activity {
                 // name; the focused (or dragged) app's label is brightest.
                 if (!labelDisplay.isEmpty()) {
                     boolean strong = (isFocused() && !reorderMode && !rebuildingApps) || isDragTarget;
-                    labelPaint.setAlpha(strong ? 255 : 150);
+                    labelPaint.setAlpha(strong ? 255 : 204);
                     float labelY = icy + labelOffsetY;
                     if (labelY < h) canvas.drawText(labelDisplay, cx, labelY, labelPaint);
                 }
@@ -7124,7 +6878,16 @@ public class LauncherActivity extends Activity {
                 }
             }
 
+            /** Only a wallpaper behind the veil needs the halo. */
+            private boolean labelShadow;
+
             void bind(AppInfo app, int index) {
+                if (labelShadow == ambientBackgroundEnabled) {
+                    labelShadow = !ambientBackgroundEnabled;
+                    if (labelShadow) labelPaint.setShadowLayer(NativeTheme.px(LauncherActivity.this, 5), 0,
+                            NativeTheme.px(LauncherActivity.this, 1), 0x99000000);
+                    else labelPaint.clearShadowLayer();
+                }
                 boolean labelChanged = !app.label.equals(labelStr);
                 boundApp = app; boundIndex = index; labelStr = app.label;
                 setContentDescription(app.label);
@@ -8244,200 +8007,79 @@ public class LauncherActivity extends Activity {
         return false;
     }
 
-    /** Equalise every settings-panel row's width to the widest measured
-     *  row. Same pattern as {@code equalizeKeymapRowWidths} on the keymap
-     *  card. Eliminates the right-side dead space the v1.3.0 initial
-     *  design left when {@code FrameLayout.LayoutParams(dp(252), WRAP)}
-     *  forced every row to a fixed-width column regardless of content.
-     *  Indicators stay aligned at the right edge across all rows because
-     *  every row ends at the same x. Called once after the panel is
-     *  built (post-layout via {@link View#post}); the row widths don't
-     *  drift after that since the rows are i18n-static
-     *  {@code String} resources. */
-    private void equalizeSettingsRowWidths(android.widget.LinearLayout col) {
-        int max = 0;
-        for (int i = 0; i < col.getChildCount(); i++) {
-            View child = col.getChildAt(i);
-            if (!(child instanceof android.widget.LinearLayout)) continue;
-            child.measure(
-                    View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED),
-                    View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED));
-            int w = child.getMeasuredWidth();
-            if (w > max) max = w;
-        }
-        if (max <= 0) return;
-        if(embeddedSettings)max=NativeTheme.px(this,378);
-        for (int i = 0; i < col.getChildCount(); i++) {
-            View child = col.getChildAt(i);
-            if (!(child instanceof android.widget.LinearLayout)) continue;
-            android.view.ViewGroup.LayoutParams lp = child.getLayoutParams();
-            if (lp == null) continue;
-            lp.width = max;
-            child.setLayoutParams(lp);
-        }
-    }
-
     // ── Settings panel build / show / hide / refresh / activate ─────────
 
-    /** Lazy-build the settings panel on first {@link #showSettingsPanel}.
-     *  Re-used across opens. Same plate / row / animation primitives as
-     *  the keymap overlay — only the row count and content differ. */
+    /** Build the Appearance rows on first use. They live inside Control
+     *  Center's sheet, which supplies the title, Back and scrolling. */
     private void buildSettingsPanel() {
-        FrameLayout r = root; if (r == null) return;
-        FrameLayout ov = new FrameLayout(this) {
-            @Override public boolean onTouchEvent(MotionEvent ev) {
-                // Tap-outside-the-card dismisses, matching the keymap
-                // card and context-menu UX.
-                if (ev.getAction() == MotionEvent.ACTION_DOWN) {
-                    android.widget.LinearLayout c = settingsCard;
-                    if (c != null) {
-                        float x = ev.getX(), y = ev.getY();
-                        float l = c.getX(), t = c.getY();
-                        float rt = l + c.getWidth(), b = t + c.getHeight();
-                        if (x < l || x > rt || y < t || y > b) {
-                            hideSettingsPanel();
-                            return true;
-                        }
-                    }
-                }
-                return super.onTouchEvent(ev);
-            }
-        };
-        ov.setLayoutParams(new FrameLayout.LayoutParams(MATCH, MATCH));
-        ov.setVisibility(View.GONE);
-        // The dim is provided by the shared overlayBackdrop view; this
-        // overlay is a transparent click-catcher only. See
-        // ensureOverlayBackdropVisible / dismissOverlayBackdropIfIdle.
-        ov.setClickable(true);
-        ov.setFocusable(true);
-
-        // Card — shared edge-glass slate panel (same primitive as the per-app
-        // menu): rounded slate fill with a bright upper rim/sheen fading to a
-        // quiet lower edge, standard padding + elevation. Built by
-        // EdgeGlassStyle so the two surfaces stay visually identical.
         android.widget.LinearLayout card = new android.widget.LinearLayout(this);
         card.setOrientation(android.widget.LinearLayout.VERTICAL);
-        card.setBackground(NativeTheme.glass(this,28,true));
-        card.setPadding(dp(16),dp(16),dp(16),dp(16));
-        card.setClipChildren(false);
-        card.setClipToPadding(false);
-
-        TextView title = new TextView(this);
-        title.setText(settingsPageTitleRes());
-        title.setTextColor(0x99FFFFFF);
-        title.setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, 11);
-        title.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
-        title.setAllCaps(false);
-        title.setTypeface(NativeTheme.regular());
-        title.setLetterSpacing(0f);
-        title.setPadding(dp(10), dp(3), dp(10), dp(7));
-        card.addView(title, new android.widget.LinearLayout.LayoutParams(WRAP, WRAP));
-
-        // Vertical column for the current page's rows.
         android.widget.LinearLayout col = new android.widget.LinearLayout(this);
         col.setOrientation(android.widget.LinearLayout.VERTICAL);
-        col.setClipChildren(false);
-        col.setClipToPadding(false);
-
-        card.addView(col, new android.widget.LinearLayout.LayoutParams(WRAP, WRAP));
-
-        TextView hint = new TextView(this);
-        hint.setText(settingsPageHintRes());
-        hint.setTextColor(0x80FFFFFF);
-        hint.setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, 9);
-        hint.setTypeface(Typeface.create("sans-serif", Typeface.NORMAL));
-        hint.setSingleLine(true);
-        hint.setPadding(dp(10), dp(7), dp(10), dp(3));
-        card.addView(hint, new android.widget.LinearLayout.LayoutParams(WRAP, WRAP));
-
-        FrameLayout.LayoutParams cardLp = new FrameLayout.LayoutParams(WRAP, WRAP);
-        cardLp.gravity = Gravity.TOP | Gravity.END;
-        card.setLayoutParams(cardLp);
-        ov.addView(card);
-        r.addView(ov);
-        settingsOverlay   = ov;
-        settingsCard      = card;
-        settingsTitleView = title;
-        settingsColumn    = col;
-        settingsHintView  = hint;
-        settingsPage      = SPAGE_MAIN;
-        rebuildSettingsColumn();
+        card.addView(col, new android.widget.LinearLayout.LayoutParams(MATCH, WRAP));
+        settingsCard   = card;
+        settingsColumn = col;
+        settingsPage   = SPAGE_MAIN;
     }
 
-    /** (Re)build the row column for the current {@link #settingsPage}. Each row
-     *  is a label plus an optional right-side state indicator; click listeners
-     *  map the row's position to its page row-id. Width equalisation runs
-     *  post-layout so indicators line up and the card hugs the longest label.
-     *  Called on first build and whenever the page changes (main ↔ sub-view). */
+    /** Show the current page's title and caption in the sheet's own header. */
+    private void refreshSettingsHeader() {
+        SheetUi.Header header = settingsHeader;
+        if (header == null) return;
+        header.title.setText(settingsPageTitleRes());
+        header.setCaption(getString(settingsPageCaptionRes()));
+    }
+
+    /** (Re)build the row column for the current {@link #settingsPage}, using
+     *  the same metrics as {@link SheetUi#row}. Child 0 is the label (title and
+     *  summary in one TextView, icon beside it), child 1 the value or chevron,
+     *  child 2 the switch of an on/off row. */
     private void rebuildSettingsColumn() {
         final android.widget.LinearLayout col = settingsColumn;
         if (col == null) return;
-        TextView title = settingsTitleView;
-        if (title != null) {title.setText(settingsPageTitleRes());title.setVisibility(embeddedSettings && settingsPage==SPAGE_MAIN?View.GONE:View.VISIBLE);}
-        TextView hint = settingsHintView;
-        if (hint != null) hint.setText(settingsPageHintRes());
+        refreshSettingsHeader();
         col.removeAllViews();
-        for (int rowId : settingsPageRows()) {
+        int[] pageRows = settingsPageRows();
+        for (int i = 0; i < pageRows.length; i++) {
+            final int idx = i, rowId = pageRows[i];
             android.widget.LinearLayout row = new android.widget.LinearLayout(this);
-            row.setOrientation(android.widget.LinearLayout.HORIZONTAL);
             row.setGravity(Gravity.CENTER_VERTICAL);
-            row.setPadding(dp(10), dp(7), dp(10), dp(7));
-            row.setMinimumWidth(dp(250));
-            // Idle rows stay clear (as before); the selected row is a glass plate.
-            LiquidGlassDrawable rowBg = new LiquidGlassDrawable(LiquidGlassDrawable.Style.ROW,
-                    EdgeGlassStyle.rowRadiusPx(density), density);
-            rowBg.setAlpha(0);
-            row.setBackground(rowBg);
+            int side = NativeTheme.px(this, 16), top = NativeTheme.px(this, 9);
+            row.setPadding(side, top, side, top);
+            row.setMinimumHeight(NativeTheme.px(this, SheetUi.ROW_H));
 
-            TextView label = new TextView(this);
-            label.setText(settingsRowText(rowId, false));
-            label.setTextColor(0xCCFFFFFF);
-            label.setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, 13);
-            label.setTypeface(NativeTheme.regular());
             boolean hasSummary = settingsRowHasSummary(rowId);
+            TextView label = SheetUi.text(this, settingsRowText(rowId, false), NativeTheme.ROW, false);
             label.setSingleLine(!hasSummary);
-            label.setMaxLines(hasSummary ? 2 : 1);
-            label.setLineSpacing(0f, 0.95f);
+            label.setMaxLines(hasSummary ? 3 : 1);
+            if (hasSummary) label.setLineSpacing(NativeTheme.px(this, 3), 1f);
             label.setEllipsize(TextUtils.TruncateAt.END);
+            int icon = settingsRowIcon(rowId);
+            if (icon != 0) {
+                android.graphics.drawable.Drawable d = getDrawable(icon);
+                int size = NativeTheme.px(this, 24);
+                d.setBounds(0, 0, size, size);
+                label.setCompoundDrawablesRelative(d, null, null, null);
+                label.setCompoundDrawablePadding(NativeTheme.px(this, 14));
+            }
             android.widget.LinearLayout.LayoutParams labelLp =
                     new android.widget.LinearLayout.LayoutParams(0, WRAP, 1f);
             labelLp.setMarginEnd(settingsRowHasIndicator(rowId) ? dp(10) : 0);
             row.addView(label, labelLp);
 
             if (settingsRowHasIndicator(rowId)) {
-                TextView indicator = new TextView(this);
-                indicator.setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, 13);
-                indicator.setTypeface(Typeface.create("sans-serif", Typeface.NORMAL));
+                TextView indicator = SheetUi.text(this, "", NativeTheme.BODY, true);
                 indicator.setSingleLine(true);
-                // Seed with the widest state string so equalisation reserves
-                // room — the live text (refreshSettingsRows) is never wider.
-                indicator.setText(settingsIndicatorWidestText(rowId));
-                // Gravity.END so the indicator text right-aligns within its
-                // fixed-width slot — keeps the right edge of the row stable
-                // as the text changes (e.g. "< 20s >" ↔ "< 1.5 min >").
-                indicator.setGravity(Gravity.END);
-                // Lock the minimum width to the widest possible value at
-                // build time. measureText is cheap (one measure pass on a
-                // ~12-char string). This prevents any layout reflow when
-                // the live text changes — the column stays the same size
-                // regardless of which value is showing.
-                indicator.measure(
-                        View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED),
-                        View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED));
-                indicator.setMinWidth(indicator.getMeasuredWidth());
-                row.addView(indicator,
-                        new android.widget.LinearLayout.LayoutParams(WRAP, WRAP));
+                indicator.setGravity(Gravity.END | Gravity.CENTER_VERTICAL);
+                if (settingsRowOpensPage(rowId)) {
+                    android.graphics.drawable.Drawable d = getDrawable(R.drawable.ic_feather_chevron);
+                    int size = NativeTheme.px(this, 20);
+                    d.setBounds(0, 0, size, size);
+                    indicator.setCompoundDrawablesRelative(null, null, d, null);
+                    indicator.setCompoundDrawablePadding(NativeTheme.px(this, 6));
+                }
+                row.addView(indicator, new android.widget.LinearLayout.LayoutParams(WRAP, WRAP));
             }
-
-            android.widget.LinearLayout.LayoutParams rowLp =
-                    new android.widget.LinearLayout.LayoutParams(WRAP, WRAP);
-            rowLp.bottomMargin = dp(2);
-            col.addView(row, rowLp);
-        }
-        // Click support: tap moves the cursor to the row, then activates it.
-        for (int i = 0; i < col.getChildCount(); i++) {
-            final int idx = i;
-            View row = col.getChildAt(i);
             row.setClickable(true);
             row.setOnClickListener(v -> {
                 v.playSoundEffect(SoundEffectConstants.CLICK);
@@ -8445,210 +8087,106 @@ public class LauncherActivity extends Activity {
                 refreshSettingsRows();
                 activateSettingsAt(idx);
             });
+            SheetUi.add(col, row);
         }
-        // Equalise widths post-layout so each row's measure pass has run.
-        col.post(() -> {
-            if (col != settingsColumn) return;
-            equalizeSettingsRowWidths(col);
-        });
     }
 
-    /** Animate the panel in as a dropdown under the gear toolbar pill.
-     *  Same anchor logic as {@link #showKeymapOverlay} so both surfaces
-     *  appear to fall out of the same icon — but the keymap card's anchor
-     *  resolves against the gear too, so opening keymap from inside the
-     *  settings panel keeps the visual continuity. */
+    /** The Appearance rows, for Control Center to host as one of its pages. */
     private View embeddedAppearance() {
         googleTvSetupStatus = GoogleTvSetup.inspect(this);
-        if (settingsOverlay == null) buildSettingsPanel();
+        if (settingsCard == null) buildSettingsPanel();
         embeddedSettings = true;
         settingsPage = SPAGE_MAIN;
         settingsSelectedRow = settingsRowIndex(SROWS_MAIN,pendingSettingsCursor);
         pendingSettingsCursor = SR_APPEARANCE_MENU;
-        settingsCard.animate().cancel();
-        settingsCard.setAlpha(1);settingsCard.setScaleX(1);settingsCard.setScaleY(1);
-        settingsCard.setTranslationY(0);settingsCard.setBackground(null);
-        settingsCard.setPadding(0,0,0,0);
         rebuildSettingsColumn();refreshSettingsRows();
-        settingsTitleView.setVisibility(View.GONE);
         return settingsCard;
     }
 
     private void showSettingsPanel() {
         if (destroyed) return;
+        // Coming back from a sheet in the same place: no entrance, no slide.
+        boolean animate = !sheetHandoff;
         showControlCenter(mapperBtnView,"launcher-settings");
-        controlCenter.openAppearance();
+        controlCenter.openAppearance(animate);
     }
 
-    /** Animate the panel out and restore focus to the gear pill. */
+    /** Close the sheet the Appearance rows are in, applying a layout change. */
     private void hideSettingsPanel() {
-        if (embeddedSettings) {
-            embeddedSettings=false;
-            if(controlCenter!=null)controlCenter.hide();
-            if(layoutApplyPending) {layoutApplyPending=false;if(!destroyed)recreate();}
-            return;
-        }
-        final FrameLayout ov = settingsOverlay;
-        final android.widget.LinearLayout card = settingsCard;
-        if (ov == null) return;
-        final boolean applyLayout = layoutApplyPending;
-        if (applyLayout) layoutApplyPending = false;
-        if (card != null) {
-            card.animate().cancel();
-            card.animate()
-                    .alpha(0f)
-                    .scaleX(0.96f).scaleY(0.9f)
-                    .translationY(-dp(4))
-                    .setDuration(110)
-                    .setInterpolator(MENU_OUT)
-                    .withLayer()
-                    .withEndAction(() -> {
-                        if (ov != settingsOverlay) return;
-                        ov.setVisibility(View.GONE);
-                        // Drop the dim only if no other overlay is
-                        // logically open (covers the immediate-close
-                        // case AND the settings → keymap transition
-                        // where the keymap card has already taken
-                        // over the modal flow).
-                        dismissOverlayBackdropIfIdle();
-                        if (applyLayout && !destroyed) recreate();
-                    })
-                    .start();
-        } else {
-            ov.setVisibility(View.GONE);
-            dismissOverlayBackdropIfIdle();
-            if (applyLayout && !destroyed) recreate();
-        }
-        // Restore focus to the gear pill so the user lands back where
-        // they triggered the panel. Falls through to the WiFi pill if
-        // the gear has been GC'd (paranoia — it is held as a field).
-        View mb = mapperBtnView;
-        if (mb != null) mb.requestFocus();
-        else {
-            View nb = netBtn != null ? netBtn : mapperBtnView;
-            if (nb != null) nb.requestFocus();
-        }
+        if (!embeddedSettings) return;
+        embeddedSettings=false;
+        if(controlCenter!=null)controlCenter.hide();
+        if(layoutApplyPending) {layoutApplyPending=false;if(!destroyed)recreate();}
     }
 
     /** Repaint each row to reflect {@link #settingsSelectedRow} and the
-     *  current state values. The small current-page row set is repainted in
-     *  place; selected rows use a bright frosted-white pill with dark text. */
+     *  current values, in place. */
     private void refreshSettingsRows() {
         android.widget.LinearLayout col = settingsColumn;
         if (col == null) return;
-        final int hlWhite = EdgeGlassStyle.SELECTED_PILL;
-        final int idleBg  = EdgeGlassStyle.ROW_IDLE_BG;
-        final int idleTx  = EdgeGlassStyle.IDLE_TEXT;
-        final int selTx   = EdgeGlassStyle.SELECTED_TEXT;
-        for (int i = 0; i < col.getChildCount(); i++) {
-            View child = col.getChildAt(i);
-            if (!(child instanceof android.widget.LinearLayout)) continue;
-            android.widget.LinearLayout row = (android.widget.LinearLayout) child;
-            boolean sel = (i == settingsSelectedRow);
-            // Background — mutate the existing GradientDrawable so the
-            // 9 dp corner radius is preserved across paints. Wrapping in
-            // setBackgroundColor would clobber the drawable.
-            android.graphics.drawable.Drawable bg = row.getBackground();
-            if (bg instanceof LiquidGlassDrawable) {
-                ((LiquidGlassDrawable) bg).setSelected(sel);
-                bg.setAlpha(sel ? 255 : 0);
-            } else if (bg instanceof android.graphics.drawable.GradientDrawable) {
-                ((android.graphics.drawable.GradientDrawable) bg)
-                        .setColor(sel ? hlWhite : idleBg);
+        int[] pageRows = settingsPageRows();
+        for (int i = 0; i < col.getChildCount() && i < pageRows.length; i++) {
+            android.widget.LinearLayout row = (android.widget.LinearLayout) col.getChildAt(i);
+            int rowId = pageRows[i];
+            boolean sel = i == settingsSelectedRow;
+
+            Boolean checked = settingsRowChecked(rowId);
+            // The switch view is fixed at one state, so replace it on change.
+            if (checked != null && !checked.equals(row.getTag())) {
+                if (row.getChildCount() > 2) row.removeViewAt(2);
+                row.addView(SheetUi.toggle(this, checked));
+                row.setTag(checked);
+                NativeTheme.switchSemantics(row, checked);
             }
-            int[] pageRows = settingsPageRows();
-            int rowId = (i < pageRows.length) ? pageRows[i] : -1;
-            View labelView     = row.getChildAt(0);
-            View indicatorView = row.getChildAt(1);
-            if (labelView instanceof TextView) {
-                TextView label = (TextView) labelView;
-                label.setText(settingsRowText(rowId, sel));
-                label.setTextColor(sel ? selTx : idleTx);
-            }
-            if (indicatorView instanceof TextView) {
-                TextView ind = (TextView) indicatorView;
-                ind.setAlpha(1f);
-                if (rowId == SR_APPEARANCE_MENU
-                        || rowId == SR_WALLPAPER_MENU
-                        || rowId == SR_APPS_MENU
-                        || rowId == SR_DEVICE_MENU
-                        || rowId == SR_BACKUP_MENU) {
-                    ind.setText("›");
-                    ind.setTextColor(sel ? selTx : 0x99FFFFFF);
-                } else if (rowId == SR_LAYOUT_COLUMNS) {
-                    ind.setText(getString(R.string.settings_value_columns, layoutColumns));
-                    ind.setTextColor(sel ? selTx : EdgeGlassStyle.VALUE_ACCENT);
-                } else if (rowId == SR_CARD_CORNER) {
-                    ind.setText(getString(R.string.settings_value_percent, cardCornerPercent));
-                    ind.setTextColor(sel ? selTx : EdgeGlassStyle.VALUE_ACCENT);
-                } else if (rowId == SR_FOCUS_BORDER) {
-                    ind.setText(focusBorderEnabled ? "On" : "Off");
-                    ind.setTextColor(focusBorderEnabled
-                            ? (sel ? selTx : EdgeGlassStyle.VALUE_ACCENT)
-                            : (sel ? 0x66111114 : 0x66FFFFFF));
-                } else if (rowId == SR_FOCUS_COLOR) {
-                    ind.setText(getString(R.string.settings_value_focus_color,
-                            LayoutOptions.focusColorName(focusBorderColor)));
-                    ind.setTextColor(sel ? selTx : focusBorderColor);
-                    ind.setAlpha(focusBorderEnabled ? 1f : 0.45f);
-                } else if (rowId == SR_FAVORITES_BACKGROUND) {
-                    ind.setText(favoritesBackground ? "On" : "Off");
-                    ind.setTextColor(favoritesBackground
-                            ? (sel ? selTx : EdgeGlassStyle.VALUE_ACCENT)
-                            : (sel ? 0x66111114 : 0x66FFFFFF));
-                } else if (rowId == SR_CLOCK) {
-                    // 3-state clock indicator: Full / Time / Off.
-                    ind.setText(clockMode == CLOCK_FULL ? "Full"
-                              : clockMode == CLOCK_TIME_ONLY ? "Time" : "Off");
-                    if (clockMode == CLOCK_OFF) ind.setTextColor(sel ? 0x66111114 : 0x66FFFFFF);
-                    else                        ind.setTextColor(sel ? selTx : EdgeGlassStyle.VALUE_ACCENT);
-                } else if (rowId == SR_AMBIENT_BACKGROUND) {
-                    ind.setText(ambientBackgroundEnabled?"On":"Off");
-                    ind.setTextColor(sel?selTx:EdgeGlassStyle.VALUE_ACCENT);
-                } else if (rowId == SR_SYSTEM_WALLPAPER) {
-                    ind.setText(systemWallpaper ? "On" : "Off");
-                    ind.setTextColor(systemWallpaper ? (sel ? selTx : EdgeGlassStyle.VALUE_ACCENT)
-                                                     : (sel ? 0x66111114 : 0x66FFFFFF));
-                } else if (rowId == SR_SLIDESHOW_DURATION) {
-                    ind.setText(slideshowDurationLabel());
-                    boolean on = slideshowDurationSec != 0;
-                    ind.setTextColor(on ? (sel ? selTx : EdgeGlassStyle.VALUE_ACCENT) : (sel ? 0x66111114 : 0x66FFFFFF));
-                    ind.setAlpha(systemWallpaper || ambientBackgroundEnabled ? 0.45f : 1f);
-                } else if (rowId == SR_SLIDESHOW_RESTART) {
-                    ind.setText(slideshowRestart ? "On" : "Off");
-                    ind.setTextColor(slideshowRestart ? (sel ? selTx : EdgeGlassStyle.VALUE_ACCENT)
-                                                      : (sel ? 0x66111114 : 0x66FFFFFF));
-                    ind.setAlpha(systemWallpaper || ambientBackgroundEnabled ? 0.45f : 1f);
-                } else if (rowId == SR_SLIDESHOW_FOLDER) {
-                    boolean set = slideshowFolderUri != null;
-                    ind.setText(set ? "Set" : "Not set");
-                    ind.setTextColor(set ? (sel ? selTx : EdgeGlassStyle.VALUE_ACCENT) : (sel ? 0x66111114 : 0x66FFFFFF));
-                } else if (rowId == SR_IDLE_HIDE) {
-                    ind.setText(idleHideLabel());
-                    boolean on = idleHideSec != 0;
-                    ind.setTextColor(on ? (sel ? selTx : EdgeGlassStyle.VALUE_ACCENT) : (sel ? 0x66111114 : 0x66FFFFFF));
-                } else if (rowId == SR_LAUNCHER_SETUP_MENU) {
-                    GoogleTvSetup.State state = googleTvSetupStatus == null
-                            ? GoogleTvSetup.State.NOT_CONFIGURED : googleTvSetupStatus.state;
-                    boolean working = googleTvSetupRunning.get();
-                    ind.setText(getString(R.string.settings_value_open,
-                            googleTvHomeStatusLabel()));
-                    boolean ready = state == GoogleTvSetup.State.ACTIVE && !working;
-                    ind.setTextColor(ready ? (sel ? selTx : EdgeGlassStyle.VALUE_ACCENT)
-                                           : (sel ? 0x66111114 : 0x99FFFFFF));
-                } else {
-                    ind.setTextColor(sel ? selTx : idleTx);
-                }
-            }
+            SheetUi.select(row, sel);
+
+            TextView label = (TextView) row.getChildAt(0);
+            CharSequence text = settingsRowText(rowId, sel);
+            // Rows with a summary carry their selected colour in the text.
+            if (text instanceof android.text.Spanned || !TextUtils.equals(label.getText(), text)) label.setText(text);
+            label.setCompoundDrawableTintList(SheetUi.iconTint(sel));
+
+            if (!(row.getChildAt(1) instanceof TextView)) continue;
+            TextView ind = (TextView) row.getChildAt(1);
+            String value = settingsRowValue(rowId);
+            if (!TextUtils.equals(ind.getText(), value)) ind.setText(value);
+            ind.setCompoundDrawableTintList(label.getCompoundDrawableTintList());
+            if (rowId == SR_FOCUS_COLOR && !sel) ind.setTextColor(focusBorderColor);
+            boolean inactive = rowId == SR_FOCUS_COLOR ? !focusBorderEnabled
+                    : (rowId == SR_SLIDESHOW_DURATION || rowId == SR_SLIDESHOW_RESTART)
+                            && (systemWallpaper || ambientBackgroundEnabled);
+            // A row that has no effect right now reads as one dimmed line.
+            for (int c = 0; c < row.getChildCount(); c++) row.getChildAt(c).setAlpha(inactive ? 0.5f : 1f);
         }
-        // Re-equalise row widths after any indicator text change so the card
-        // never clips the indicator (e.g. stepping duration from "< 45s >"
-        // to "< 1 min >" — different text widths). Cheap: just measures and
-        // sets LayoutParams on the already-built views, no inflation.
-        col.post(() -> {
-            if (col != settingsColumn) return;
-            equalizeSettingsRowWidths(col);
-        });
+        if (settingsCard.getParent() instanceof android.widget.ScrollView) {
+            SheetUi.reveal((android.widget.ScrollView) settingsCard.getParent(),
+                    col.getChildAt(settingsSelectedRow));
+        }
+    }
+
+    /** Right-hand value of a settings row; empty for a plain chevron. */
+    private String settingsRowValue(int rowId) {
+        Boolean checked = settingsRowChecked(rowId);
+        if (checked != null) return checked ? "On" : "Off";
+        switch (rowId) {
+            case SR_LAYOUT_COLUMNS:      return getString(R.string.settings_value_columns, layoutColumns);
+            case SR_CARD_CORNER:         return getString(R.string.settings_value_percent, cardCornerPercent);
+            case SR_FOCUS_COLOR:         return getString(R.string.settings_value_choice,
+                    LayoutOptions.focusColorName(focusBorderColor));
+            // Three states: Full, Time, Off.
+            case SR_CLOCK:               return getString(R.string.settings_value_choice,
+                    clockMode == CLOCK_FULL ? "Full" : clockMode == CLOCK_TIME_ONLY ? "Time" : "Off");
+            case SR_SLIDESHOW_DURATION:  return stepperValue(slideshowDurationSec);
+            case SR_IDLE_HIDE:           return stepperValue(idleHideSec);
+            case SR_SLIDESHOW_FOLDER:    return slideshowFolderUri != null ? "Set" : "Not set";
+            case SR_LAUNCHER_SETUP_MENU: return googleTvHomeStatusLabel();
+            default:                     return "";
+        }
+    }
+
+    /** A duration that left and right step through. */
+    private String stepperValue(int seconds) {
+        return getString(R.string.settings_value_choice, compactDurationLabel(seconds));
     }
 
     /** D-pad / OK / Back navigation inside the settings panel. Returns
@@ -8674,6 +8212,8 @@ public class LauncherActivity extends Activity {
                 else if (rowId == SR_FAVORITES_BACKGROUND) toggleFavoritesBackground();
                 else if (rowId == SR_SLIDESHOW_DURATION) stepSlideshowDuration(-1);
                 else if (rowId == SR_IDLE_HIDE) stepIdleHide(-1);
+                else if (rowId == SR_CLOCK) { clockMode = (clockMode + 1) % 3; activateSettingsRowId(rowId); }
+                else if (rowId == SR_AMBIENT_BACKGROUND || rowId == SR_SLIDESHOW_RESTART) activateSettingsRowId(rowId);
                 return true;   // swallow on other rows (panel is modal)
             case KeyEvent.KEYCODE_DPAD_RIGHT:
                 rowId = currentSettingsRowId();
@@ -8685,6 +8225,8 @@ public class LauncherActivity extends Activity {
                 else if (rowId == SR_FAVORITES_BACKGROUND) toggleFavoritesBackground();
                 else if (rowId == SR_SLIDESHOW_DURATION) stepSlideshowDuration(+1);
                 else if (rowId == SR_IDLE_HIDE) stepIdleHide(+1);
+                else if (rowId == SR_CLOCK || rowId == SR_AMBIENT_BACKGROUND
+                        || rowId == SR_SLIDESHOW_RESTART) activateSettingsRowId(rowId);
                 return true;
             case KeyEvent.KEYCODE_DPAD_CENTER:
             case KeyEvent.KEYCODE_ENTER:
@@ -9002,17 +8544,7 @@ public class LauncherActivity extends Activity {
      *  open — keeping it inflated is cheap (one FrameLayout + ~20 child views)
      *  and avoids the inflate cost on every reopen.
      *
-     *  Visual style: compact dropdown anchored just below the mapper button
-     *  (top-right toolbar). Dark frosted palette: deep slate plate with
-     *  a hairline rim, idle rows transparent + light-grey text, focused row
-     *  becomes a bright frosted-white pill with dark text — exactly the same
-     *  language as the toolbar buttons (idle dark / focused white-frosted),
-     *  so the launcher's visual vocabulary stays consistent.
-     *
-     *  Compactness: rows flow content-tight (tag → name col → icon → app
-     *  label) with NO flex spacer pushing label and value to opposite
-     *  edges. The previous design had ~180 dp of dead space in every row;
-     *  the new layout uses only what the content needs. */
+     *  It is a page of the side sheet: same place, header and rows. */
     private void buildKeymapOverlay() {
         FrameLayout r = root; if (r == null) return;
         FrameLayout ov = new FrameLayout(this) {
@@ -9045,233 +8577,134 @@ public class LauncherActivity extends Activity {
         ov.setFocusableInTouchMode(true);
         ov.setVisibility(View.GONE);
 
-        // Frosted card: deep slate plate, soft 14 dp corners, 1 px
-        // hairline rim, subtle elevation. Slot list and picker swap
-        // visibility inside the same card — no second card needed.
-        android.widget.LinearLayout card = new android.widget.LinearLayout(this);
-        card.setOrientation(android.widget.LinearLayout.VERTICAL);
-        android.graphics.drawable.GradientDrawable cardBg =
-                new android.graphics.drawable.GradientDrawable();
-        cardBg.setColor(0xF21A1A1F);          // deep slate, ~95% opacity
-        cardBg.setCornerRadius(dp(14));
-        cardBg.setStroke(1, 0x1AFFFFFF);      // ~10% white hairline rim
-        card.setBackground(cardBg);
-        card.setPadding(dp(8), dp(8), dp(8), dp(8));
-        card.setElevation(dp(10));
-        // Highlight pills are clipped to the card's rounded outline by
-        // hardware regardless of these flags; setting them avoids any
-        // accidental scale-overflow clipping for the picker chips.
-        card.setClipChildren(false);
-        card.setClipToPadding(false);
+        // The same sheet as Control Center, which always opens it. One header,
+        // then whichever of the three lists is showing.
+        android.widget.LinearLayout card = sheetCard();
+        SheetUi.Header header = new SheetUi.Header(card, "", null, true);
 
-        // ── Slot list view (default) ──────────────────────────────
+        // Slot rows: [key glyph][key name][app icon][app name]
         android.widget.LinearLayout col = new android.widget.LinearLayout(this);
         col.setOrientation(android.widget.LinearLayout.VERTICAL);
-
-        // Each row: [tag dot][name (fixed col)][icon][app label] — left-flow,
-        // no flex spacer. Rows use WRAP_CONTENT and are equalised to the
-        // widest row's measured width in equalizeKeymapRowWidths() after
-        // every binding update — that way the menu shrinks to fit the
-        // longest visible app name (no dead space on the right) but the
-        // selection pill still aligns across all rows.
-        final int nameColW = dp(56);
         for (int i = 0; i < SHORTCUT_LABELS.length; i++) {
-            android.widget.LinearLayout row = new android.widget.LinearLayout(this);
-            row.setOrientation(android.widget.LinearLayout.HORIZONTAL);
-            row.setGravity(Gravity.CENTER_VERTICAL);
-            row.setPadding(dp(10), dp(7), dp(10), dp(7));
-            android.graphics.drawable.GradientDrawable rowBg =
-                    new android.graphics.drawable.GradientDrawable();
-            rowBg.setCornerRadius(dp(9));
-            rowBg.setColor(Color.TRANSPARENT);
-            row.setBackground(rowBg);
-
-            // [0] indicator — colour disc for the four colour keys, 3-line
-            //     hamburger for Menu, "CC" badge for Subtitle. v1.3.3:
-            //     glyphs invert their colour when the row is selected
-            //     (the row's bright frosted-white selection pill would
-            //     hide the warm-white idle glyph colour otherwise — the
-            //     "white selector blends, icon not visible" issue from
-            //     v1.3.2 device testing). Colour discs keep their full
-            //     saturated colour in both states. Container size dp(11)
-            //     gives the hamburger / CC glyphs enough room to stay
-            //     legible at TV viewing distance; the dot variant scales
-            //     its drawn radius to match the pre-v1.3.2 dp(7) visual
-            //     diameter so colour-row symmetry is preserved.
-            ShortcutTagView tag = new ShortcutTagView(SHORTCUT_GLYPHS[i], SHORTCUT_TAGS[i]);
-            android.widget.LinearLayout.LayoutParams tagLp =
-                    new android.widget.LinearLayout.LayoutParams(dp(11), dp(11));
-            tagLp.setMarginEnd(dp(8));
-            row.addView(tag, tagLp);
-
-            // [1] button name (fixed-width column for vertical alignment)
-            TextView name = new TextView(this);
-            name.setText(SHORTCUT_LABELS[i]);
-            name.setTextColor(0xCCFFFFFF);
-            name.setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, 13);
-            name.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+            android.widget.LinearLayout row = listRow();
+            android.widget.LinearLayout.LayoutParams tagLp = new android.widget.LinearLayout.LayoutParams(
+                    NativeTheme.px(this, 24), NativeTheme.px(this, 24));
+            tagLp.setMarginEnd(NativeTheme.px(this, 14));
+            row.addView(new ShortcutTagView(SHORTCUT_GLYPHS[i], SHORTCUT_TAGS[i]), tagLp);
+            TextView name = SheetUi.text(this, SHORTCUT_LABELS[i], NativeTheme.ROW, false);
             name.setSingleLine(true);
-            android.widget.LinearLayout.LayoutParams nameLp =
-                    new android.widget.LinearLayout.LayoutParams(nameColW, WRAP);
-            nameLp.setMarginEnd(dp(12));
-            row.addView(name, nameLp);
-
-            // [2] app icon (visible only when assigned and cached)
-            ImageView icon = new ImageView(this);
-            icon.setVisibility(View.GONE);
-            clipCircular(icon);   // round small icon
-            android.widget.LinearLayout.LayoutParams iconLp =
-                    new android.widget.LinearLayout.LayoutParams(dp(18), dp(18));
-            iconLp.setMarginEnd(dp(8));
-            row.addView(icon, iconLp);
-
-            // [3] app label — flows left-aligned next to the icon. No
-            //     flex spacer: this is the whole point of the redesign.
-            TextView val = new TextView(this);
-            val.setTextColor(0x88FFFFFF);
-            val.setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, 13);
-            val.setTypeface(Typeface.create("sans-serif", Typeface.NORMAL));
+            row.addView(name, new android.widget.LinearLayout.LayoutParams(0, WRAP, 1f));
+            row.addView(listIcon(null));
+            TextView val = SheetUi.text(this, "", NativeTheme.BODY, true);
             val.setSingleLine(true);
             val.setEllipsize(TextUtils.TruncateAt.END);
-            val.setMaxWidth(dp(130));
+            val.setMaxWidth(NativeTheme.px(this, 190));
             row.addView(val, new android.widget.LinearLayout.LayoutParams(WRAP, WRAP));
-
-            // Row width starts as WRAP_CONTENT; equalizeKeymapRowWidths()
-            // resizes every row to the widest one after refreshKeymapRows()
-            // re-binds the value text. This eliminates the ~70 dp of right-
-            // side dead space the old fixed dp(252) layout had for short
-            // app names while keeping selection pills perfectly aligned.
-            android.widget.LinearLayout.LayoutParams rlp =
-                    new android.widget.LinearLayout.LayoutParams(WRAP, WRAP);
-            rlp.bottomMargin = dp(2);
-            col.addView(row, rlp);
+            SheetUi.add(col, row);
         }
-
-        // The divider + "Manage hidden apps" row that used to sit at the
-        // bottom of the slot list moved to the unified settings panel in
-        // v1.3.0. The keymap card is now strictly key-binding territory —
-        // 6 rows, no extras. Hide-apps drill-in lives at
-        // {@code SETTINGS_ROW_HIDE_APPS} and reaches the same
-        // {@link #enterHideManager} surface this card hosts in HIDE mode.
-
-        // ── App picker view ─────────────────────────────────────
-        android.widget.LinearLayout picker = new android.widget.LinearLayout(this);
-        picker.setOrientation(android.widget.LinearLayout.VERTICAL);
-        picker.setVisibility(View.GONE);
-        picker.setClipChildren(false);
-        picker.setClipToPadding(false);
-
-        TextView pickerTitle = new TextView(this);
-        pickerTitle.setTextColor(0xFFEFEFEF);
-        pickerTitle.setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, 13);
-        pickerTitle.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
-        pickerTitle.setLetterSpacing(0.04f);
-        pickerTitle.setPadding(dp(4), dp(2), dp(4), dp(8));
-        picker.addView(pickerTitle);
-
-        // Horizontal scroller, capped at ~52% of the screen so the picker
-        // never balloons across the display on big TVs.
-        android.widget.HorizontalScrollView hsv =
-                new android.widget.HorizontalScrollView(this);
-        hsv.setHorizontalScrollBarEnabled(false);
-        hsv.setOverScrollMode(View.OVER_SCROLL_NEVER);
-        int hsvW = Math.min(dp(540), Math.round(screenW * 0.52f));
-        if (hsvW < dp(300)) hsvW = dp(300);
-        android.widget.LinearLayout.LayoutParams hsvLp =
-                new android.widget.LinearLayout.LayoutParams(hsvW, WRAP);
-        picker.addView(hsv, hsvLp);
+        card.addView(col, new android.widget.LinearLayout.LayoutParams(MATCH, WRAP));
 
         android.widget.LinearLayout strip = new android.widget.LinearLayout(this);
-        strip.setOrientation(android.widget.LinearLayout.HORIZONTAL);
-        strip.setPadding(dp(2), dp(4), dp(2), dp(4));
-        // Allow chip scale-up to draw outside the strip's logical bounds.
-        strip.setClipChildren(false);
-        strip.setClipToPadding(false);
-        hsv.setClipChildren(false);
-        hsv.setClipToPadding(false);
-        hsv.addView(strip, new android.widget.FrameLayout.LayoutParams(WRAP, WRAP));
-
-        // ── Hide-manager view (v1.5.0: vertical list) ───────────────
-        // Redesigned from the old horizontal chip strip to a vertical,
-        // OK-toggleable list that mirrors the button-shortcuts slot list:
-        // round app icon + label per row, ~6 rows visible and the rest
-        // scrollable, no dead space. The hidden flag is a strike-through on
-        // the label (kept from the previous design).
-        android.widget.LinearLayout hideView = new android.widget.LinearLayout(this);
-        hideView.setOrientation(android.widget.LinearLayout.VERTICAL);
-        hideView.setVisibility(View.GONE);
-        // CLIP this view (unlike the picker, whose chips scale outside their
-        // bounds): hide rows never scale, and clipping stops scrolled list
-        // rows from bleeding up over the "OK to unhide" title.
-        hideView.setClipChildren(true);
-        hideView.setClipToPadding(true);
-
-        // Header: the "Hide apps from shelf · OK toggles" title. It names the
-        // list and reminds the user that OK toggles the hidden flag — restored
-        // per user request and styled like the picker title (tight padding so
-        // there's no dead space above the list).
-        TextView hideTitle = new TextView(this);
-        hideTitle.setText(R.string.keymap_hide_title);
-        hideTitle.setTextColor(0xFFEFEFEF);
-        hideTitle.setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, 13);
-        hideTitle.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
-        hideTitle.setLetterSpacing(0.03f);
-        hideTitle.setSingleLine(true);
-        hideTitle.setEllipsize(TextUtils.TruncateAt.END);
-        hideTitle.setMaxWidth(dp(HIDE_LABEL_MAX_W_DP) + dp(42));   // label cap + icon/padding allowance
-        hideTitle.setPadding(dp(4), dp(2), dp(4), dp(6));
-        hideView.addView(hideTitle);
-
-        // Vertical scroller capped at HIDE_VISIBLE_ROWS rows tall — content
-        // shorter than that wraps (no empty space); longer scrolls.
-        final int hideRowH = dp(HIDE_ROW_H_DP);
-        android.widget.ScrollView hideScroll = new android.widget.ScrollView(this) {
-            @Override protected void onMeasure(int wSpec, int hSpec) {
-                // Cap at HIDE_VISIBLE_ROWS rows (row height + 2dp bottom margin)
-                // so exactly that many show; shorter content wraps (no empty
-                // space), longer scrolls.
-                int cap = (hideRowH + dp(2)) * HIDE_VISIBLE_ROWS;
-                super.onMeasure(wSpec,
-                        View.MeasureSpec.makeMeasureSpec(cap, View.MeasureSpec.AT_MOST));
-            }
-        };
-        hideScroll.setVerticalScrollBarEnabled(false);
-        hideScroll.setOverScrollMode(View.OVER_SCROLL_NEVER);
-        // Width hugs the widest visible row (capped by the label max-width in
-        // addHideRow) → a compact, variable-width menu with no dead space for
-        // short names; long names ellipsize rather than widen the card.
-        android.widget.LinearLayout.LayoutParams hsLp =
-                new android.widget.LinearLayout.LayoutParams(WRAP, WRAP);
-        hideView.addView(hideScroll, hsLp);
+        android.widget.ScrollView pickerScroll = listScroll(strip);
+        pickerScroll.setVisibility(View.GONE);
+        card.addView(pickerScroll, new android.widget.LinearLayout.LayoutParams(MATCH, 0, 1f));
 
         android.widget.LinearLayout hideStrip = new android.widget.LinearLayout(this);
-        hideStrip.setOrientation(android.widget.LinearLayout.VERTICAL);
-        hideScroll.addView(hideStrip,
-                new android.widget.FrameLayout.LayoutParams(WRAP, WRAP));
+        android.widget.ScrollView hideScroll = listScroll(hideStrip);
+        hideScroll.setVisibility(View.GONE);
+        card.addView(hideScroll, new android.widget.LinearLayout.LayoutParams(MATCH, 0, 1f));
 
-        card.addView(col);
-        card.addView(picker);
-        card.addView(hideView);
-
-        // Top-right anchored. Exact margins are computed in showKeymapOverlay
-        // so the card sits immediately below the mapper toolbar button and
-        // visually "drops out" of it.
-        FrameLayout.LayoutParams cardLp = new FrameLayout.LayoutParams(WRAP, WRAP);
-        cardLp.gravity = Gravity.TOP | Gravity.END;
-        ov.addView(card, cardLp);
-
+        ov.addView(card, NativeTheme.sheetParams(this));
         r.addView(ov);
-        keymapOverlay     = ov;
-        keymapCard        = card;
-        keymapColumn      = col;
-        keymapPickerView  = picker;
-        keymapPickerTitle = pickerTitle;
-        keymapPickerHsv   = hsv;
-        keymapPickerStrip = strip;
-        keymapHideView    = hideView;
-        keymapHideTitle   = hideTitle;
-        keymapHideScroll  = hideScroll;
-        keymapHideStrip   = hideStrip;
+        keymapOverlay      = ov;
+        keymapCard         = card;
+        keymapHeader       = header;
+        keymapColumn       = col;
+        keymapPickerScroll = pickerScroll;
+        keymapPickerStrip  = strip;
+        keymapHideScroll   = hideScroll;
+        keymapHideStrip    = hideStrip;
+    }
+
+    /** An empty side sheet, the same surface as Control Center. */
+    private android.widget.LinearLayout sheetCard() {
+        android.widget.LinearLayout card = new android.widget.LinearLayout(this);
+        SheetUi.inset(card);
+        // Lists scroll under a fixed header and out through the sheet's bottom.
+        card.setClipChildren(true);
+        card.setPadding(card.getPaddingLeft(), card.getPaddingTop(), card.getPaddingRight(), 0);
+        card.setBackground(NativeTheme.glass(this, NativeTheme.R_SHEET, true));
+        card.setElevation(NativeTheme.px(this, 18));
+        card.setClipToOutline(true);
+        return card;
+    }
+
+    private android.widget.ScrollView listScroll(android.widget.LinearLayout list) {
+        list.setOrientation(android.widget.LinearLayout.VERTICAL);
+        android.widget.ScrollView sv = new android.widget.ScrollView(this);
+        sv.setVerticalScrollBarEnabled(false);
+        sv.setOverScrollMode(View.OVER_SCROLL_NEVER);
+        sv.setFocusable(false);
+        sv.setPadding(0, 0, 0, NativeTheme.px(this, SheetUi.PAD));
+        sv.setClipToPadding(false);
+        sv.addView(list, new FrameLayout.LayoutParams(MATCH, WRAP));
+        return sv;
+    }
+
+    /** An empty row with the shared sheet metrics. */
+    private android.widget.LinearLayout listRow() {
+        android.widget.LinearLayout row = new android.widget.LinearLayout(this);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        int side = NativeTheme.px(this, 16), top = NativeTheme.px(this, 9);
+        row.setPadding(side, top, side, top);
+        row.setMinimumHeight(NativeTheme.px(this, SheetUi.ROW_H));
+        NativeTheme.setRow(row, false, NativeTheme.R_ROW);
+        return row;
+    }
+
+    /** Round app icon. INVISIBLE until its bitmap arrives, so the text beside
+     *  it never shifts. */
+    private ImageView listIcon(Bitmap icon) {
+        ImageView iv = new ImageView(this);
+        iv.setTag("image");   // artwork: never tinted with the row
+        iv.setImageBitmap(icon);
+        iv.setVisibility(icon != null ? View.VISIBLE : View.INVISIBLE);
+        clipCircular(iv);
+        android.widget.LinearLayout.LayoutParams lp = new android.widget.LinearLayout.LayoutParams(
+                NativeTheme.px(this, 32), NativeTheme.px(this, 32));
+        lp.setMarginEnd(NativeTheme.px(this, 12));
+        iv.setLayoutParams(lp);
+        return iv;
+    }
+
+    /** [app icon][name], used by the app picker and the hidden apps list. */
+    private void addAppRow(android.widget.LinearLayout list, String label, Bitmap icon) {
+        android.widget.LinearLayout row = listRow();
+        row.addView(listIcon(icon));
+        TextView name = SheetUi.text(this, label, NativeTheme.ROW, false);
+        name.setSingleLine(true);
+        name.setEllipsize(TextUtils.TruncateAt.END);
+        row.addView(name, new android.widget.LinearLayout.LayoutParams(0, WRAP, 1f));
+        SheetUi.add(list, row);
+    }
+
+    /** Switch the sheet between the key list, the app picker and hidden apps. */
+    private void setKeymapMode(int mode) {
+        keymapMode = mode;
+        if (keymapHeader == null) return;
+        keymapColumn.setVisibility(mode == KEYMAP_MODE_SLOTS ? View.VISIBLE : View.GONE);
+        keymapPickerScroll.setVisibility(mode == KEYMAP_MODE_PICKER ? View.VISIBLE : View.GONE);
+        keymapHideScroll.setVisibility(mode == KEYMAP_MODE_HIDE ? View.VISIBLE : View.GONE);
+        if (mode == KEYMAP_MODE_PICKER) {
+            keymapHeader.title.setText(getString(R.string.keymap_pick_app_for, SHORTCUT_LABELS[keymapPickerSlotRow]));
+            keymapHeader.setCaption(getString(R.string.keymap_pick_caption));
+        } else if (mode == KEYMAP_MODE_HIDE) {
+            keymapHeader.title.setText(R.string.keymap_hide_title);
+            keymapHeader.setCaption(getString(R.string.keymap_hide_caption));
+        } else {
+            keymapHeader.title.setText(R.string.settings_row_button_shortcuts);
+            keymapHeader.setCaption(getString(R.string.keymap_caption));
+        }
     }
 
     private void showKeymapOverlay() {
@@ -9297,45 +8730,20 @@ public class LauncherActivity extends Activity {
         // and the dim level stays constant.
         ensureOverlayBackdropVisible();
         // Always open in slot-list mode.
-        keymapMode        = KEYMAP_MODE_SLOTS;
+        setKeymapMode(KEYMAP_MODE_SLOTS);
         keymapSelectedRow = 0;
-        if (keymapPickerView != null) keymapPickerView.setVisibility(View.GONE);
-        if (keymapHideView   != null) keymapHideView  .setVisibility(View.GONE);
-        if (keymapColumn     != null) keymapColumn    .setVisibility(View.VISIBLE);
         refreshKeymapRows();
 
-        // Anchor the card just below the mapper toolbar button so it reads
-        // as a dropdown coming out of that icon. Right edge aligns with the
-        // mapper button's right edge, top edge sits 4 dp below it.
-        int topMargin   = dp(78);   // fallback if mapper button isn't laid out yet
-        int rightMargin = dp(20);
-        anchorCardUnderGear(card, topMargin, rightMargin);
-
+        // Control Center's sheet was here a moment ago: take its place without
+        // an entrance, so this reads as the next page.
+        card.animate().cancel();
+        card.setAlpha(1f);
+        card.setTranslationX(0f);
+        GlassBackdrop.attach(card);
+        setHomeUnderSheet(true);
         ko.setVisibility(View.VISIBLE);
         ko.bringToFront();
         ko.requestFocus();
-
-        // Drop-down animation: scale-up from the top-right corner with a
-        // small downward translate so the card appears to "fall out" of the
-        // mapper button. Pivot must be set after measure(), which happens
-        // on the next layout pass — post() guarantees getWidth() is valid.
-        card.animate().cancel();
-        card.setAlpha(0f);
-        card.setScaleX(0.94f); card.setScaleY(0.86f);
-        card.setTranslationY(-dp(6));
-        card.post(() -> {
-            if (card != keymapCard) return;
-            card.setPivotX(card.getWidth());     // top-right corner
-            card.setPivotY(0f);
-            card.animate()
-                    .alpha(1f)
-                    .scaleX(1f).scaleY(1f)
-                    .translationY(0f)
-                    .setDuration(160)
-                    .setInterpolator(MENU_IN)
-                    .withLayer()
-                    .start();
-        });
     }
 
     private void hideKeymapOverlay() {
@@ -9377,12 +8785,6 @@ public class LauncherActivity extends Activity {
         // the settings panel slide in immediately.
         if (keymapOpenedFromSettings) {
             keymapOpenedFromSettings = false;
-            if (card != null) {
-                card.animate().cancel();
-                card.setAlpha(1f);
-                card.setScaleX(1f); card.setScaleY(1f);
-                card.setTranslationY(0f);
-            }
             // Order matters: show the settings panel BEFORE hiding the
             // keymap overlay so {@link #showSettingsPanel}'s
             // {@code ov.requestFocus()} grabs focus while ko is still
@@ -9426,6 +8828,7 @@ public class LauncherActivity extends Activity {
             // leave behind here is overwritten on the next open. This
             // keeps the snap-close path zero-work beyond the visibility
             // flip and the alpha reset.
+            sheetHandoff = true;
             showSettingsPanel();
             ko.setVisibility(View.GONE);
             return;
@@ -9438,34 +8841,23 @@ public class LauncherActivity extends Activity {
         // For the keymap → home path this happens BEFORE the close
         // animation since the user won't see the slot column anyway —
         // the next open will start in SLOTS regardless.
-        keymapMode = KEYMAP_MODE_SLOTS;
-        if (keymapPickerView != null) keymapPickerView.setVisibility(View.GONE);
-        if (keymapHideView   != null) keymapHideView  .setVisibility(View.GONE);
-        if (keymapColumn     != null) keymapColumn    .setVisibility(View.VISIBLE);
-        if (card != null) {
-            card.animate().cancel();
-            card.animate()
-                    .alpha(0f)
-                    .scaleX(0.96f).scaleY(0.9f)
-                    .translationY(-dp(4))
-                    .setDuration(110)
-                    .setInterpolator(MENU_OUT)
-                    .withLayer()
-                    .withEndAction(() -> {
-                        if (ko != keymapOverlay) return;
-                        // Cancellation race guard — see hideContextMenu.
-                        if (card.getAlpha() > 0.05f) return;
-                        ko.setVisibility(View.GONE);
-                        card.setAlpha(1f);
-                        card.setScaleX(1f); card.setScaleY(1f);
-                        card.setTranslationY(0f);
-                        dismissOverlayBackdropIfIdle();
-                    })
-                    .start();
-        } else {
-            ko.setVisibility(View.GONE);
-            dismissOverlayBackdropIfIdle();
-        }
+        setKeymapMode(KEYMAP_MODE_SLOTS);
+        setHomeUnderSheet(false);
+        card.animate().cancel();
+        card.animate()
+                .alpha(0f)
+                .translationX(NativeTheme.px(this, 36))
+                .setDuration(140)
+                .setInterpolator(MENU_OUT)
+                .withLayer()
+                .withEndAction(() -> {
+                    if (ko != keymapOverlay) return;
+                    // Cancellation race guard — see hideContextMenu.
+                    if (card.getAlpha() > 0.05f) return;
+                    ko.setVisibility(View.GONE);
+                    dismissOverlayBackdropIfIdle();
+                })
+                .start();
         // Restore focus to the gear button so the user lands back where
         // they triggered the overlay (gear is the only entry point into
         // the keymap card now that the wallpaper pill is gone).
@@ -9539,104 +8931,8 @@ public class LauncherActivity extends Activity {
                 }
             }
 
-            // Inverted highlight: selected row becomes a bright plate with
-            // dark text; idle rows are transparent with light text. The
-            // same colour ramp as the toolbar buttons (idle 0xCCFFFFFF,
-            // focused 0xFF111114).
-            if (sel) {
-                name.setTextColor(0xFF111114);
-                val .setTextColor(pkg == null ? 0xAA111114 : 0xFF111114);
-            } else {
-                name.setTextColor(0xCCFFFFFF);
-                val .setTextColor(pkg == null ? 0x66FFFFFF : 0xC0FFFFFF);
-            }
-
-            android.graphics.drawable.Drawable rbg = row.getBackground();
-            if (rbg instanceof android.graphics.drawable.GradientDrawable) {
-                ((android.graphics.drawable.GradientDrawable) rbg)
-                        .setColor(sel ? 0xFFEFEFEF : Color.TRANSPARENT);
-            }
-
-            // v1.3.3: indicator-glyph colour inversion. The hamburger and
-            // CC glyphs in particular need to flip from warm white to
-            // near-black when the row is selected so they stay visible
-            // against the bright frosted-white selection pill (the
-            // v1.3.2 "white selector blends, icon not visible" issue).
-            // The colour discs ignore the selected flag — they keep
-            // their saturated brand colour in both states. setSelectedState
-            // is a no-op when the state hasn't actually changed, so the
-            // call is safe to fire on every refresh.
-            View first = row.getChildAt(0);
-            if (first instanceof ShortcutTagView) {
-                ((ShortcutTagView) first).setSelectedState(sel);
-            }
-        }
-
-        // The manage-hidden-apps row that used to sit at index `rows` was
-        // removed in v1.3.0; it now lives in the unified settings panel.
-        // No special-case repaint needed here — the slot loop above
-        // covers every visible row.
-
-        // Equalise row widths to the widest row so the menu is exactly as
-        // wide as it needs to be (no dead space) AND the selection pill
-        // aligns across all rows. Only re-measure when bindings/labels
-        // might have changed — selection-only repaints (every UP/DOWN
-        // press) skip this entirely, saving 7 view-measure passes per
-        // navigation event.
-        if (keymapRowsNeedEqualize) {
-            equalizeKeymapRowWidths(col, rows);
-            keymapRowsNeedEqualize = false;
-        }
-    }
-
-    /** Measure every selectable row in the slot column and snap them all to
-     *  the widest measured width. Iterates every LinearLayout child (the
-     *  6 key rows). v1.3.0 dropped the divider + manage row from this
-     *  column — the {@code instanceof LinearLayout} check is kept as a
-     *  defensive guard against future structural drift. Called from
-     *  refreshKeymapRows() after every binding/text change so the menu
-     *  auto-fits the longest app label.
-     *
-     *  <p>v1.4.1 audit: dropped the per-row "restore prevW between
-     *  measure and final-set" pass. The intermediate width does not
-     *  affect the final result — every row is unconditionally re-snapped
-     *  to {@code max} below — so restoring it just to overwrite it on
-     *  the next pass was one wasted {@code setLayoutParams} call (and
-     *  the {@code requestLayout} cascade it triggers) per row. With
-     *  6 rows that's 6 cascades saved per re-equalize. Functional
-     *  output unchanged. */
-    private void equalizeKeymapRowWidths(android.widget.LinearLayout col, int rows) {
-        int spec = View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED);
-        int n = col.getChildCount();
-        int max = 0;
-        // Pass 1: force every row to WRAP_CONTENT (so {@code measure()}
-        // reports the natural intrinsic width, not the previous
-        // {@code max}-snapped width), then measure. We DO NOT restore
-        // here — pass 2 below sets every row to the new {@code max}
-        // unconditionally, so the WRAP_CONTENT state is transient by
-        // construction.
-        for (int i = 0; i < n; i++) {
-            View child = col.getChildAt(i);
-            if (!(child instanceof android.widget.LinearLayout)) continue;
-            ViewGroup.LayoutParams clp = child.getLayoutParams();
-            if (clp != null && clp.width != ViewGroup.LayoutParams.WRAP_CONTENT) {
-                clp.width = ViewGroup.LayoutParams.WRAP_CONTENT;
-                child.setLayoutParams(clp);
-            }
-            child.measure(spec, spec);
-            int w = child.getMeasuredWidth();
-            if (w > max) max = w;
-        }
-        if (max <= 0) return;
-        // Pass 2: snap every row whose width differs from the new max.
-        // Same as before; only the in-between restore pass was redundant.
-        for (int i = 0; i < n; i++) {
-            View child = col.getChildAt(i);
-            if (!(child instanceof android.widget.LinearLayout)) continue;
-            ViewGroup.LayoutParams clp = child.getLayoutParams();
-            if (clp == null || clp.width == max) continue;
-            clp.width = max;
-            child.setLayoutParams(clp);
+            SheetUi.select(row, sel);
+            ((ShortcutTagView) row.getChildAt(0)).setSelectedState(sel);
         }
     }
 
@@ -9649,20 +8945,15 @@ public class LauncherActivity extends Activity {
      *  and selects the chip matching the current binding (or "None" if
      *  unassigned). */
     private void enterAppPicker(int rowIdx) {
-        if (keymapColumn == null || keymapPickerView == null) return;
+        if (keymapColumn == null || keymapPickerScroll == null) return;
         keymapPickerSlotRow = rowIdx;
-        TextView pt = keymapPickerTitle;
-        if (pt != null) {
-            pt.setText(getString(R.string.keymap_pick_app_for, SHORTCUT_LABELS[rowIdx]));
-        }
         if (keymapPickerBuiltSize != appList.size()) {
             rebuildPickerChips();
             keymapPickerBuiltSize = appList.size();
         } else {
             // Strip cached from a previous open — top up any chips whose
             // bitmap was missing from iconCache at build time but has
-            // since been loaded. See refreshHideChipIcons for the same
-            // pattern in the hide-manager strip.
+            // since been loaded.
             refreshPickerChipIcons();
         }
         // Pre-select the chip matching the current binding so left/right
@@ -9678,21 +8969,13 @@ public class LauncherActivity extends Activity {
         }
         keymapPickerIdx     = idx;
         keymapPickerLastIdx = -1;   // force a full repaint on first refresh
-        keymapMode          = KEYMAP_MODE_PICKER;
-        keymapColumn.setVisibility(View.GONE);
-        keymapPickerView.setVisibility(View.VISIBLE);
+        setKeymapMode(KEYMAP_MODE_PICKER);
         refreshKeymapPicker();
-        // Initial scroll happens after layout — post() so getLeft() of the
-        // selected chip is non-zero.
-        final android.widget.HorizontalScrollView hsv = keymapPickerHsv;
-        if (hsv != null) hsv.post(this::scrollPickerToSelection);
     }
 
     /** Cancel the picker without writing anything — return to slot list. */
     private void exitAppPicker() {
-        keymapMode = KEYMAP_MODE_SLOTS;
-        if (keymapPickerView != null) keymapPickerView.setVisibility(View.GONE);
-        if (keymapColumn     != null) keymapColumn    .setVisibility(View.VISIBLE);
+        setKeymapMode(KEYMAP_MODE_SLOTS);
     }
 
     /** Commit the highlighted chip as the binding for the current slot row,
@@ -9712,9 +8995,6 @@ public class LauncherActivity extends Activity {
             }
         }
         saveKeyMap();
-        // Slot-row text just changed — schedule a re-measure on the next
-        // refresh so equalised widths reflect the new app label.
-        keymapRowsNeedEqualize = true;
         refreshKeymapRows();
         exitAppPicker();
     }
@@ -9738,22 +9018,21 @@ public class LauncherActivity extends Activity {
                 (a, b) -> String.CASE_INSENSITIVE_ORDER.compare(a.label, b.label));
         // First chip is the "Not assigned" sentinel — always present so the
         // user can clear a binding from the picker without a separate gesture.
-        addPickerChip(strip, getString(R.string.keymap_not_assigned), null, true);
+        addAppRow(strip, getString(R.string.keymap_not_assigned), null);
         for (int i = 0; i < keymapPickerApps.size(); i++) {
             AppInfo a = keymapPickerApps.get(i);
             // TV inputs have no app icon in the cache — draw a small input
             // glyph so the chip isn't blank. Apps use their cached round icon.
             Bitmap b = (iconCache != null) ? iconCache.get(a.packageName) : null;
             if (b == null && a.tvInputId != null) {
-                b = IconRenderer.generateInputGlyphIcon(dp(20), density);
+                b = IconRenderer.generateInputGlyphIcon(NativeTheme.px(this, 32), density);
             }
-            addPickerChip(strip, a.label, b, false);
+            addAppRow(strip, a.label, b);
         }
     }
 
-    /** Mirror of {@link #refreshHideChipIcons} for the keymap picker strip.
-     *  The picker has a leading "Not assigned" sentinel chip with no
-     *  ImageView, so chip i in the strip corresponds to keymapPickerApps[i-1]. */
+    /** Fill in app picker icons that loaded after the list was built. The
+     *  list starts with "Not assigned", so row i is keymapPickerApps[i-1]. */
     private void refreshPickerChipIcons() {
         android.widget.LinearLayout strip = keymapPickerStrip;
         if (strip == null || iconCache == null) return;
@@ -9854,53 +9133,6 @@ public class LauncherActivity extends Activity {
         iv.setVisibility(View.VISIBLE);
     }
 
-    private void addPickerChip(android.widget.LinearLayout strip,
-                               String label, Bitmap icon, boolean isNone) {
-        android.widget.LinearLayout chip = new android.widget.LinearLayout(this);
-        chip.setOrientation(android.widget.LinearLayout.HORIZONTAL);
-        chip.setGravity(Gravity.CENTER_VERTICAL);
-        chip.setPadding(dp(10), dp(7), dp(12), dp(7));
-        android.graphics.drawable.GradientDrawable bg =
-                new android.graphics.drawable.GradientDrawable();
-        bg.setColor(Color.TRANSPARENT);
-        bg.setCornerRadius(dp(10));
-        chip.setBackground(bg);
-
-        // Icon slot: present for app chips. Cache miss at build time
-        // uses INVISIBLE (reserves layout space, doesn't draw) so a
-        // later icon delivery via {@link #setChipIcon} flips visibility
-        // VISIBLE without changing the chip's measured width. See the
-        // {@link #addHideRow} javadoc for the visual rationale — the
-        // GONE → VISIBLE alternative made chips visibly resize on
-        // every async icon load and shifted neighbours along the strip.
-        if (!isNone) {
-            ImageView iv = new ImageView(this);
-            if (icon != null) { iv.setImageBitmap(icon); iv.setVisibility(View.VISIBLE); }
-            else              { iv.setVisibility(View.INVISIBLE); }
-            clipCircular(iv);   // round small icon
-            android.widget.LinearLayout.LayoutParams ivLp =
-                    new android.widget.LinearLayout.LayoutParams(dp(20), dp(20));
-            ivLp.setMarginEnd(dp(7));
-            chip.addView(iv, ivLp);
-        }
-
-        TextView tv = new TextView(this);
-        tv.setText(label);
-        tv.setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, 12);
-        tv.setTypeface(Typeface.create(isNone ? "sans-serif" : "sans-serif-medium",
-                Typeface.NORMAL));
-        tv.setTextColor(0x99FFFFFF);
-        tv.setSingleLine(true);
-        tv.setEllipsize(TextUtils.TruncateAt.END);
-        tv.setMaxWidth(dp(150));
-        chip.addView(tv);
-
-        android.widget.LinearLayout.LayoutParams clp =
-                new android.widget.LinearLayout.LayoutParams(WRAP, WRAP);
-        clp.setMarginEnd(dp(7));
-        strip.addView(chip, clp);
-    }
-
     /** Repaint chip styles to reflect the current selection and scroll the
      *  selected chip into the viewport.
      *
@@ -9915,87 +9147,24 @@ public class LauncherActivity extends Activity {
      *    • prev ≥ 0 → in-session navigation. Only the two chips that
      *      changed are touched (animated), keeping per-keypress work O(1). */
     private void refreshKeymapPicker() {
-        android.widget.LinearLayout strip = keymapPickerStrip;
-        if (strip == null) return;
-        int n = strip.getChildCount();
-        if (n == 0) return;
-        int prev = keymapPickerLastIdx;
-        int curr = keymapPickerIdx;
+        keymapPickerLastIdx = paintListSelection(keymapPickerStrip, keymapPickerScroll,
+                keymapPickerLastIdx, keymapPickerIdx);
+    }
+
+    /** Move the highlight from {@code prev} to {@code curr}, or repaint every
+     *  row when {@code prev} is negative. Returns the row now painted. */
+    private static int paintListSelection(android.widget.LinearLayout list,
+            android.widget.ScrollView scroll, int prev, int curr) {
+        if (list == null) return curr;
+        int n = list.getChildCount();
         if (prev < 0) {
-            // Full reset — instant (no animation) so we don't trigger N
-            // simultaneous spring animations across the whole strip.
-            for (int i = 0; i < n; i++) {
-                if (i == curr) continue;
-                paintPickerChip(strip.getChildAt(i), false, false);
-            }
-            if (curr >= 0 && curr < n) {
-                // Animate just the new selection in for a subtle pop.
-                paintPickerChip(strip.getChildAt(curr), true, true);
-            }
+            for (int i = 0; i < n; i++) SheetUi.select(list.getChildAt(i), i == curr);
         } else if (prev != curr) {
-            if (prev < n) paintPickerChip(strip.getChildAt(prev), false, true);
-            if (curr >= 0 && curr < n) paintPickerChip(strip.getChildAt(curr), true, true);
+            if (prev < n) SheetUi.select(list.getChildAt(prev), false);
+            if (curr >= 0 && curr < n) SheetUi.select(list.getChildAt(curr), true);
         }
-        // prev == curr (and ≥ 0): nothing visual changed — skip work.
-        keymapPickerLastIdx = curr;
-        scrollPickerToSelection();
-    }
-
-    private void paintPickerChip(View chip, boolean sel, boolean animate) {
-        if (chip == null) return;
-        // Inverted pill: selected chip is bright frosted-white with
-        // dark text; idle chips are transparent with light text. Same
-        // language as the slot rows and the toolbar buttons.
-        android.graphics.drawable.Drawable bgd = chip.getBackground();
-        if (bgd instanceof android.graphics.drawable.GradientDrawable) {
-            ((android.graphics.drawable.GradientDrawable) bgd)
-                    .setColor(sel ? 0xFFEFEFEF : Color.TRANSPARENT);
-        }
-        if (chip instanceof android.widget.LinearLayout) {
-            android.widget.LinearLayout cl = (android.widget.LinearLayout) chip;
-            View last = cl.getChildAt(cl.getChildCount() - 1);
-            if (last instanceof TextView) {
-                ((TextView) last).setTextColor(sel ? 0xFF111114 : 0x99FFFFFF);
-            }
-        }
-        chip.animate().cancel();
-        float targetScale = sel ? 1.05f : 1f;
-        if (animate) {
-            chip.animate()
-                    .scaleX(targetScale).scaleY(targetScale)
-                    .setDuration(140)
-                    .setInterpolator(FOCUS_EASE)
-                    .start();
-        } else {
-            chip.setScaleX(targetScale);
-            chip.setScaleY(targetScale);
-        }
-    }
-
-    /** Auto-scroll the horizontal strip so the selected chip is visible
-     *  with a small margin. Smooth-scroll keeps the focus motion premium. */
-    private void scrollPickerToSelection() {
-        android.widget.HorizontalScrollView hsv = keymapPickerHsv;
-        android.widget.LinearLayout strip = keymapPickerStrip;
-        if (hsv == null || strip == null) return;
-        if (keymapPickerIdx < 0 || keymapPickerIdx >= strip.getChildCount()) return;
-        View chip = strip.getChildAt(keymapPickerIdx);
-        if (chip == null) return;
-        if (chip.getWidth() == 0) {
-            // Layout hasn't run yet — try again next frame.
-            hsv.post(this::scrollPickerToSelection);
-            return;
-        }
-        int chipLeft  = chip.getLeft();
-        int chipRight = chip.getRight();
-        int viewLeft  = hsv.getScrollX();
-        int viewRight = viewLeft + hsv.getWidth();
-        int margin    = dp(40);
-        if (chipLeft < viewLeft + margin) {
-            hsv.smoothScrollTo(Math.max(0, chipLeft - margin), 0);
-        } else if (chipRight > viewRight - margin) {
-            hsv.smoothScrollTo(chipRight - hsv.getWidth() + margin, 0);
-        }
+        if (curr >= 0 && curr < n) SheetUi.reveal(scroll, list.getChildAt(curr));
+        return curr;
     }
 
     /** D-pad navigation inside the overlay. Routes by current mode:
@@ -10006,7 +9175,7 @@ public class LauncherActivity extends Activity {
      *    BACK    — close the overlay
      *
      *  PICKER mode:
-     *    LEFT/RIGHT — move chip selection (auto-scrolls)
+     *    UP/DOWN    — move app selection (LEFT/RIGHT also work)
      *    OK         — commit the chip and return to slot mode
      *    BACK       — cancel and return to slot mode
      *
@@ -10085,9 +9254,11 @@ public class LauncherActivity extends Activity {
         android.widget.LinearLayout strip = keymapPickerStrip;
         int n = strip == null ? 0 : strip.getChildCount();
         switch (kc) {
+            case KeyEvent.KEYCODE_DPAD_UP:
             case KeyEvent.KEYCODE_DPAD_LEFT:
                 if (n > 0) keymapPickerIdx = Math.max(0, keymapPickerIdx - 1);
                 refreshKeymapPicker(); return true;
+            case KeyEvent.KEYCODE_DPAD_DOWN:
             case KeyEvent.KEYCODE_DPAD_RIGHT:
                 if (n > 0) keymapPickerIdx = Math.min(n - 1, keymapPickerIdx + 1);
                 refreshKeymapPicker(); return true;
@@ -10118,7 +9289,7 @@ public class LauncherActivity extends Activity {
      *  the first chip. Mirrors enterAppPicker exactly so the UX feels
      *  identical between the two card sub-modes. */
     private void enterHideManager() {
-        if (keymapColumn == null || keymapHideView == null) return;
+        if (keymapColumn == null || keymapHideScroll == null) return;
         // The hidden-apps list depends on the hiddenApps SET (not appList
         // size), and it's small, so just rebuild it on every open — cheap and
         // always correct after a hide/unhide or package change.
@@ -10126,15 +9297,8 @@ public class LauncherActivity extends Activity {
         int n = hideListApps.size();
         keymapHideIdx     = n > 0 ? 0 : -1;
         keymapHideLastIdx = -1;       // force a full repaint on first refresh
-        keymapMode        = KEYMAP_MODE_HIDE;
-        keymapColumn   .setVisibility(View.GONE);
-        if (keymapPickerView != null) keymapPickerView.setVisibility(View.GONE);
-        keymapHideView .setVisibility(View.VISIBLE);
+        setKeymapMode(KEYMAP_MODE_HIDE);
         refreshHideStrip();
-        // Initial scroll happens after layout — post() so getTop() of the
-        // selected row is valid.
-        final android.widget.ScrollView sv = keymapHideScroll;
-        if (sv != null) sv.post(this::scrollHideToSelection);
     }
 
     /** Cancel the hide manager and return to slot mode. The shelf is
@@ -10159,9 +9323,7 @@ public class LauncherActivity extends Activity {
             hideKeymapOverlay();
             return;
         }
-        keymapMode = KEYMAP_MODE_SLOTS;
-        if (keymapHideView != null) keymapHideView.setVisibility(View.GONE);
-        if (keymapColumn   != null) keymapColumn  .setVisibility(View.VISIBLE);
+        setKeymapMode(KEYMAP_MODE_SLOTS);
         // Land focus back on the row the user came from. Pre-v1.3.0 this
         // was SHORTCUT_LABELS.length (the manage-hidden-apps 7th row),
         // but that row is now in the settings panel — fall back to the
@@ -10200,165 +9362,25 @@ public class LauncherActivity extends Activity {
             // TV inputs have no cached app icon — use a small input glyph.
             Bitmap b = (iconCache != null) ? iconCache.get(a.packageName) : null;
             if (b == null && a.tvInputId != null) {
-                b = IconRenderer.generateInputGlyphIcon(dp(22), density);
+                b = IconRenderer.generateInputGlyphIcon(NativeTheme.px(this, 32), density);
             }
-            addHideRow(strip, a.label, b);
+            addAppRow(strip, a.label, b);
         }
         if (hideListApps.isEmpty()) {
             // Non-selectable placeholder so the card never collapses to a
             // bare header. keymapHideIdx stays -1 (set by the caller) so the
             // nav/toggle handlers treat the list as empty.
-            addHidePlaceholderRow(strip, getString(R.string.keymap_hide_empty));
+            SheetUi.add(strip, SheetUi.info(this, R.drawable.ic_menu_hide,
+                    getString(R.string.keymap_hide_empty), getString(R.string.keymap_hide_empty_caption)));
         }
         keymapHideBuiltSize = appList.size();
     }
 
-    /** A single non-interactive row used as the hidden-apps empty state. */
-    private void addHidePlaceholderRow(android.widget.LinearLayout list, String text) {
-        TextView tv = new TextView(this);
-        tv.setText(text);
-        tv.setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, 13);
-        tv.setTypeface(Typeface.create("sans-serif", Typeface.NORMAL));
-        tv.setTextColor(0x80FFFFFF);
-        tv.setSingleLine(true);
-        tv.setPadding(dp(10), dp(7), dp(12), dp(7));
-        android.widget.LinearLayout.LayoutParams lp =
-                new android.widget.LinearLayout.LayoutParams(WRAP, dp(HIDE_ROW_H_DP));
-        list.addView(tv, lp);
-    }
-
-    /** Walk the existing hide-manager chip strip and update any chip whose
-     *  ImageView is hidden (icon was null at build time) with the bitmap
-     *  now in iconCache. The strip is built once per app-list-size change
-     *  to avoid view churn on every reopen, but the underlying iconCache
-     *  populates asynchronously and lazily — so a chip built before the
-     *  icon was loaded would otherwise stay icon-less for the launcher's
-     *  lifetime. The fix is allocation-free: each chip already has the
-     *  ImageView slot reserved (kept GONE for layout consistency); we just
-     *  toggle visibility and set the bitmap. */
-    private void refreshHideChipIcons() {
-        android.widget.LinearLayout strip = keymapHideStrip;
-        if (strip == null || iconCache == null) return;
-        int n = Math.min(strip.getChildCount(), hideListApps.size());
-        for (int i = 0; i < n; i++) {
-            View chip = strip.getChildAt(i);
-            if (!(chip instanceof android.widget.LinearLayout)) continue;
-            android.widget.LinearLayout cl = (android.widget.LinearLayout) chip;
-            // Hide chip child layout: [icon (0), label (1)].
-            View v = cl.getChildAt(0);
-            if (!(v instanceof ImageView)) continue;
-            ImageView iv = (ImageView) v;
-            if (iv.getVisibility() == View.VISIBLE && iv.getDrawable() != null) continue;
-            Bitmap b = iconCache.get(hideListApps.get(i).packageName);
-            if (b != null) {
-                iv.setImageBitmap(b);
-                iv.setVisibility(View.VISIBLE);
-            }
-        }
-    }
-
-    /** Build one hide-manager <em>row</em> (v1.5.0 vertical list): a round
-     *  app icon + label, full row width so the selection pill spans it. The
-     *  hidden flag is applied later by {@link #paintHideRow} as a
-     *  strike-through on the label. Mirrors the button-shortcut slot rows. */
-    private void addHideRow(android.widget.LinearLayout list,
-                            String label, Bitmap icon) {
-        android.widget.LinearLayout row = new android.widget.LinearLayout(this);
-        row.setOrientation(android.widget.LinearLayout.HORIZONTAL);
-        row.setGravity(Gravity.CENTER_VERTICAL);
-        row.setPadding(dp(10), dp(7), dp(12), dp(7));
-        android.graphics.drawable.GradientDrawable bg =
-                new android.graphics.drawable.GradientDrawable();
-        bg.setColor(Color.TRANSPARENT);
-        bg.setCornerRadius(dp(9));
-        row.setBackground(bg);
-
-        // Round app icon. The slot is always present (INVISIBLE on a cache
-        // miss) so the label never shifts when the bitmap lands.
-        ImageView iv = new ImageView(this);
-        if (icon != null) { iv.setImageBitmap(icon); iv.setVisibility(View.VISIBLE); }
-        else              { iv.setVisibility(View.INVISIBLE); }
-        clipCircular(iv);
-        android.widget.LinearLayout.LayoutParams ivLp =
-                new android.widget.LinearLayout.LayoutParams(dp(22), dp(22));
-        ivLp.setMarginEnd(dp(10));
-        row.addView(iv, ivLp);
-
-        TextView tv = new TextView(this);
-        tv.setText(label);
-        tv.setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, 13);
-        tv.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
-        tv.setTextColor(0x99FFFFFF);
-        tv.setSingleLine(true);
-        tv.setEllipsize(TextUtils.TruncateAt.END);
-        // WRAP + maxWidth: short names keep the row (and the whole panel)
-        // compact; long names ellipsize at the cap so no name can blow the
-        // card out or add variable dead space.
-        tv.setMaxWidth(dp(HIDE_LABEL_MAX_W_DP));
-        android.widget.LinearLayout.LayoutParams tvLp =
-                new android.widget.LinearLayout.LayoutParams(WRAP, WRAP);
-        row.addView(tv, tvLp);
-
-        android.widget.LinearLayout.LayoutParams rlp =
-                new android.widget.LinearLayout.LayoutParams(MATCH, dp(HIDE_ROW_H_DP));
-        rlp.bottomMargin = dp(2);
-        list.addView(row, rlp);
-    }
-
-    /** Repaint chip styles to reflect current selection AND hidden state.
-     *  Two paint modes (same dispatch pattern as refreshKeymapPicker):
-     *    • prev < 0 → first paint after entering hide mode. Full sweep:
-     *      every chip's pill colour / text colour / strike-through / scale.
-     *    • prev ≥ 0 → in-session navigation. Only the two chips that
-     *      changed selection are repainted. The toggled chip's strike-
-     *      through is updated separately by {@link #toggleSelectedHide}. */
+    /** Highlight the selected hidden app. An empty list has nothing to paint. */
     private void refreshHideStrip() {
-        android.widget.LinearLayout strip = keymapHideStrip;
-        if (strip == null) return;
-        int n = strip.getChildCount();
-        if (n == 0) return;
-        int prev = keymapHideLastIdx;
-        int curr = keymapHideIdx;
-        // Every row in this list is a hidden app, so there is no per-row
-        // "hidden" distinction to encode — pass hidden=false (no strike).
-        if (prev < 0) {
-            // Full sweep — paint every row's idle state, then highlight the
-            // current one.
-            for (int i = 0; i < n; i++) {
-                paintHideRow(strip.getChildAt(i), i == curr, false, false);
-            }
-        } else if (prev != curr) {
-            if (prev >= 0 && prev < n) paintHideRow(strip.getChildAt(prev), false, false, true);
-            if (curr >= 0 && curr < n) paintHideRow(strip.getChildAt(curr), true,  false, true);
-        }
-        keymapHideLastIdx = curr;
-        scrollHideToSelection();
-    }
-
-    /** Single source of truth for a hide-<em>row</em>'s visual state. Matches
-     *  the slot-row paint: selected → dark text on a bright pill; idle →
-     *  light text on transparent. Hidden adds a strike-through on the label
-     *  so the flag is legible in both states. (No scale — rows aren't chips.) */
-    private void paintHideRow(View row, boolean sel, boolean hidden, boolean animate) {
-        if (row == null) return;
-        android.graphics.drawable.Drawable bgd = row.getBackground();
-        if (bgd instanceof android.graphics.drawable.GradientDrawable) {
-            ((android.graphics.drawable.GradientDrawable) bgd)
-                    .setColor(sel ? 0xFFEFEFEF : Color.TRANSPARENT);
-        }
-        if (row instanceof android.widget.LinearLayout) {
-            android.widget.LinearLayout cl = (android.widget.LinearLayout) row;
-            View last = cl.getChildAt(cl.getChildCount() - 1);
-            if (last instanceof TextView) {
-                TextView tv = (TextView) last;
-                if (sel) tv.setTextColor(0xFF111114);
-                else     tv.setTextColor(hidden ? 0x66FFFFFF : 0x99FFFFFF);
-                int flags = tv.getPaintFlags();
-                if (hidden) flags |=  Paint.STRIKE_THRU_TEXT_FLAG;
-                else        flags &= ~Paint.STRIKE_THRU_TEXT_FLAG;
-                tv.setPaintFlags(flags);
-            }
-        }
+        if (hideListApps.isEmpty()) return;
+        keymapHideLastIdx = paintListSelection(keymapHideStrip, keymapHideScroll,
+                keymapHideLastIdx, keymapHideIdx);
     }
 
     /** OK on a row in the hidden-apps manager UNHIDES that app (every row in
@@ -10415,31 +9437,6 @@ public class LauncherActivity extends Activity {
         }
         appList.add(insertAt, app);
         saveOrder();
-    }
-
-    /** Auto-scroll the vertical list so the selected row stays in view with
-     *  a small margin (v1.5.0 — was a horizontal strip scroll). */
-    private void scrollHideToSelection() {
-        android.widget.ScrollView sv = keymapHideScroll;
-        android.widget.LinearLayout strip = keymapHideStrip;
-        if (sv == null || strip == null) return;
-        if (keymapHideIdx < 0 || keymapHideIdx >= strip.getChildCount()) return;
-        View row = strip.getChildAt(keymapHideIdx);
-        if (row == null) return;
-        if (row.getHeight() == 0) {
-            sv.post(this::scrollHideToSelection);
-            return;
-        }
-        int top    = row.getTop();
-        int bottom = row.getBottom();
-        int viewTop    = sv.getScrollY();
-        int viewBottom = viewTop + sv.getHeight();
-        int margin     = dp(6);
-        if (top < viewTop + margin) {
-            sv.smoothScrollTo(0, Math.max(0, top - margin));
-        } else if (bottom > viewBottom - margin) {
-            sv.smoothScrollTo(0, bottom - sv.getHeight() + margin);
-        }
     }
 
     private boolean handleKeymapHideKey(int kc) {
@@ -10850,9 +9847,7 @@ public class LauncherActivity extends Activity {
         if (cell instanceof RecyclingShelfView.CellView) {
             iconCenterY = ((RecyclingShelfView.CellView) cell).icyOffset;
         } else if (cell instanceof AppDrawer.DrawerCell) {
-            AppDrawer.DrawerCell drawerCell = (AppDrawer.DrawerCell) cell;
-            iconCenterY = drawerCell.boundIndex >= 0 && drawerCell.boundIndex < homeCount
-                    ? cellHpx / 2f : drawerCell.icyOffset;
+            iconCenterY = ((AppDrawer.DrawerCell) cell).icyOffset;
         }
         return ringCellLoc[1] - ringRootLoc[1] + iconCenterY * cell.getScaleY();
     }
@@ -11150,7 +10145,6 @@ public class LauncherActivity extends Activity {
             if (app.tvInputId != null) refreshAppArtwork(app);
             keymapPickerBuiltSize = -1;
             keymapHideBuiltSize = -1;
-            keymapRowsNeedEqualize = true;
             rebuildOpenChipStripsAfterReconcile();
             FrameLayout overlay = keymapOverlay;
             if (overlay != null && overlay.getVisibility() == View.VISIBLE) {
@@ -11431,7 +10425,6 @@ public class LauncherActivity extends Activity {
         applyCustomNames(appList);
         keymapPickerBuiltSize = -1;
         keymapHideBuiltSize = -1;
-        keymapRowsNeedEqualize = true;
         for (int i = 0, n = appList.size(); i < n; i++) {
             AppInfo app = appList.get(i);
             if (app.tvInputId == null) continue;
@@ -11501,25 +10494,6 @@ public class LauncherActivity extends Activity {
      *  and at least one rotation trigger (timer or each-restart) is on. */
     private boolean slideshowActive() {
         return !ambientBackgroundEnabled && !systemWallpaper && slideshowFolderUri != null && (slideshowDurationSec > 0 || slideshowRestart);
-    }
-
-    /** Human label for the current duration setting. */
-    private String slideshowDurationLabel() {
-        int s = slideshowDurationSec;
-        if (s <= 0)   return "Off";
-        if (s < 60)   return "< " + s + "s >";
-        if (s == 90)  return "< 1.5 min >";
-        if (s % 60 == 0) return "< " + (s / 60) + " min >";
-        return "< " + s + "s >";
-    }
-
-    /** Human label for the idle-hide timeout setting. */
-    private String idleHideLabel() {
-        int s = idleHideSec;
-        if (s <= 0)  return "Off";
-        if (s < 60)  return "< " + s + "s >";
-        if (s % 60 == 0) return "< " + (s / 60) + " min >";
-        return "< " + s + "s >";
     }
 
     /** Whether the media-read permission needed to browse image folders is
@@ -11652,6 +10626,7 @@ public class LauncherActivity extends Activity {
         if(on && systemWallpaper)setSystemWallpaper(false,false);
         if(ambientBackground!=null)ambientBackground.setVisibility(on?View.VISIBLE:View.GONE);
         applyAmbientWindow();
+        applyHomeContrast();
         int visibility=on || systemWallpaper?View.GONE:View.VISIBLE;
         if(wallpaperFront!=null)wallpaperFront.setVisibility(visibility);
         if(wallpaperBack!=null)wallpaperBack.setVisibility(visibility);
@@ -12128,28 +11103,10 @@ public class LauncherActivity extends Activity {
         folderPickerOverlay.requestFocus();
         scrollFolderPickerToSelection();
 
-        // Anchor below the gear button — same math as the keymap card.
-        if (card != null) anchorCardUnderGear(card, dp(78), dp(20));
-
-        // Drop-down animation: same as keymap / settings card.
+        setHomeUnderSheet(true);
         if (card != null) {
-            card.animate().cancel();
-            card.setAlpha(0f);
-            card.setScaleX(0.94f); card.setScaleY(0.86f);
-            card.setTranslationY(-dp(6));
-            card.post(() -> {
-                if (card != folderPickerCard) return;
-                card.setPivotX(card.getWidth());
-                card.setPivotY(0f);
-                card.animate()
-                        .alpha(1f)
-                        .scaleX(1f).scaleY(1f)
-                        .translationY(0f)
-                        .setDuration(160)
-                        .setInterpolator(MENU_IN)
-                        .withLayer()
-                        .start();
-            });
+            GlassBackdrop.captureFor(this, card);
+            NativeTheme.sheetIn(card);
         }
     }
 
@@ -12177,52 +11134,13 @@ public class LauncherActivity extends Activity {
         ov.setFocusable(true);
         ov.setFocusableInTouchMode(true);
 
-        // Match the keymap card exactly: deep slate, 14 dp corners, 1 px rim,
-        // dp(8) padding, dp(10) elevation, dp(8) inner padding.
-        android.widget.LinearLayout card = new android.widget.LinearLayout(this);
-        card.setOrientation(android.widget.LinearLayout.VERTICAL);
-        android.graphics.drawable.GradientDrawable cardBg =
-                new android.graphics.drawable.GradientDrawable();
-        cardBg.setColor(0xF21A1A1F);
-        cardBg.setCornerRadius(dp(14));
-        cardBg.setStroke(1, 0x1AFFFFFF);
-        card.setBackground(cardBg);
-        card.setPadding(dp(8), dp(8), dp(8), dp(8));
-        card.setElevation(dp(10));
-
-        // Title — same style as keymap / hide-manager title.
-        TextView title = new TextView(this);
-        title.setText(R.string.folder_picker_title);
-        title.setTextColor(0xFFEFEFEF);
-        title.setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, 13);
-        title.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
-        title.setLetterSpacing(0.04f);
-        title.setPadding(dp(4), dp(2), dp(4), dp(8));
-        card.addView(title);
-
-        // Capped ScrollView: wraps short lists, scrolls long ones.
-        final int maxH = Math.max(dp(120), Math.min(dp(368), screenH - dp(140)));
-        android.widget.ScrollView sv = new android.widget.ScrollView(this) {
-            @Override protected void onMeasure(int wSpec, int hSpec) {
-                super.onMeasure(wSpec,
-                        View.MeasureSpec.makeMeasureSpec(maxH, View.MeasureSpec.AT_MOST));
-            }
-        };
-        sv.setVerticalScrollBarEnabled(false);
-        sv.setOverScrollMode(View.OVER_SCROLL_NEVER);
+        android.widget.LinearLayout card = sheetCard();
+        new SheetUi.Header(card, getString(R.string.folder_picker_title),
+                getString(R.string.folder_picker_caption), true);
         android.widget.LinearLayout colL = new android.widget.LinearLayout(this);
-        colL.setOrientation(android.widget.LinearLayout.VERTICAL);
-        sv.addView(colL, new android.widget.FrameLayout.LayoutParams(MATCH, WRAP));
-        // Fixed card content width: wide enough for a decent folder name +
-        // count, narrow enough to stay compact. Name uses weight=1 to fill
-        // this budget; count sits at the right edge.
-        card.addView(sv, new android.widget.LinearLayout.LayoutParams(dp(220), WRAP));
-
-        // Anchor top-right (same as keymap / settings card).
-        FrameLayout.LayoutParams cardLp = new FrameLayout.LayoutParams(WRAP, WRAP);
-        cardLp.gravity = Gravity.TOP | Gravity.END;
-        card.setLayoutParams(cardLp);
-        ov.addView(card);
+        android.widget.ScrollView sv = listScroll(colL);
+        card.addView(sv, new android.widget.LinearLayout.LayoutParams(MATCH, 0, 1f));
+        ov.addView(card, NativeTheme.sheetParams(this));
         r.addView(ov);
         folderPickerOverlay = ov;
         folderPickerCard    = card;
@@ -12236,40 +11154,8 @@ public class LauncherActivity extends Activity {
         col.removeAllViews();
         for (int i = 0; i < folderPickerData.size(); i++) {
             String[] f = folderPickerData.get(i);
-            android.widget.LinearLayout row = new android.widget.LinearLayout(this);
-            row.setOrientation(android.widget.LinearLayout.HORIZONTAL);
-            row.setGravity(Gravity.CENTER_VERTICAL);
-            row.setPadding(dp(10), dp(7), dp(10), dp(7));
-            android.graphics.drawable.GradientDrawable rb =
-                    new android.graphics.drawable.GradientDrawable();
-            rb.setCornerRadius(dp(9));
-            rb.setColor(Color.TRANSPARENT);
-            row.setBackground(rb);
-
-            // Name: weight=1 so it fills the space between left edge and
-            // count badge — gives a full-width selector pill. Capped at
-            // dp(160) via maxWidth so a very long folder name never widens
-            // the card; it ellipsises instead.
-            TextView name = new TextView(this);
-            name.setText(f[1]);
-            name.setTextColor(0xCCFFFFFF);
-            name.setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, 13);
-            name.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
-            name.setSingleLine(true);
-            name.setEllipsize(TextUtils.TruncateAt.END);
-            android.widget.LinearLayout.LayoutParams nameLp =
-                    new android.widget.LinearLayout.LayoutParams(0, WRAP, 1f);
-            nameLp.setMarginEnd(dp(8));
-            row.addView(name, nameLp);
-
-            // Count: right-aligned, dim, no extra padding needed.
-            TextView count = new TextView(this);
-            count.setText(f[2]);
-            count.setTextColor(0x66FFFFFF);
-            count.setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, 11);
-            count.setSingleLine(true);
-            row.addView(count, new android.widget.LinearLayout.LayoutParams(WRAP, WRAP));
-
+            TextView count = SheetUi.text(this, f[2], NativeTheme.BODY, true);
+            android.widget.LinearLayout row = SheetUi.plate(this, R.drawable.ic_feather_image, f[1], null, count);
             final int idx = i;
             row.setClickable(true);
             row.setOnClickListener(v -> {
@@ -12278,28 +11164,14 @@ public class LauncherActivity extends Activity {
                 refreshFolderPickerRows();
                 selectFolder(idx);
             });
-            android.widget.LinearLayout.LayoutParams rowLp =
-                    new android.widget.LinearLayout.LayoutParams(MATCH, WRAP);
-            rowLp.bottomMargin = dp(2);
-            col.addView(row, rowLp);
+            SheetUi.add(col, row);
         }
     }
 
     private void refreshFolderPickerRows() {
         android.widget.LinearLayout col = folderPickerCol;
         if (col == null) return;
-        for (int i = 0; i < col.getChildCount(); i++) {
-            View child = col.getChildAt(i);
-            if (!(child instanceof android.widget.LinearLayout)) continue;
-            boolean sel = (i == folderPickerSel);
-            android.graphics.drawable.Drawable d = child.getBackground();
-            if (d instanceof android.graphics.drawable.GradientDrawable)
-                ((android.graphics.drawable.GradientDrawable) d).setColor(sel ? 0xFFEFEFEF : Color.TRANSPARENT);
-            android.widget.LinearLayout row = (android.widget.LinearLayout) child;
-            View nm = row.getChildAt(0), ct = row.getChildAt(1);
-            if (nm instanceof TextView) ((TextView) nm).setTextColor(sel ? 0xFF111114 : 0xCCFFFFFF);
-            if (ct instanceof TextView) ((TextView) ct).setTextColor(sel ? 0x99111114 : 0x66FFFFFF);
-        }
+        for (int i = 0; i < col.getChildCount(); i++) SheetUi.select(col.getChildAt(i), i == folderPickerSel);
     }
 
     private void scrollFolderPickerToSelection() {
@@ -12307,14 +11179,7 @@ public class LauncherActivity extends Activity {
         final android.widget.LinearLayout col = folderPickerCol;
         if (sv == null || col == null) return;
         if (folderPickerSel < 0 || folderPickerSel >= col.getChildCount()) return;
-        final View row = col.getChildAt(folderPickerSel);
-        sv.post(() -> {
-            if (row.getHeight() == 0) return;
-            int top = row.getTop(), bottom = row.getBottom();
-            int vt = sv.getScrollY(), vb = vt + sv.getHeight();
-            if (top < vt)        sv.smoothScrollTo(0, top);
-            else if (bottom > vb) sv.smoothScrollTo(0, bottom - sv.getHeight());
-        });
+        SheetUi.reveal(sv, col.getChildAt(folderPickerSel));
     }
 
     private boolean handleFolderPickerKey(int kc) {
@@ -12380,6 +11245,7 @@ public class LauncherActivity extends Activity {
         FrameLayout ov = folderPickerOverlay;
         if (ov == null) return;
         ov.setVisibility(View.GONE);
+        setHomeUnderSheet(false);
         dismissOverlayBackdropIfIdle();
         // Return focus to the home shelf.
         RecyclingShelfView s = shelf;
@@ -12741,53 +11607,6 @@ public class LauncherActivity extends Activity {
         }
     }
 
-    /** Compute and apply drop-down anchor margins on a card so it sits
-     *  immediately below the gear toolbar pill, right-edges aligned. The
-     *  settings panel and the keymap card both anchor the same way; this
-     *  helper used to be inlined twice with identical logic, audited
-     *  out in v1.3.3.
-     *
-     *  <p>Falls back to a sensible top/right pair when the gear pill
-     *  hasn't been laid out yet (cold start, configuration change). The
-     *  fallback positions the card at roughly the same place the gear
-     *  would normally sit, so a card that's shown before measure passes
-     *  finish (rare but possible) doesn't land off-screen.
-     *
-     *  <p>Allocations: zero. The two scratch arrays needed for
-     *  {@code getLocationOnScreen} are held as instance fields
-     *  ({@link #anchorMbLoc} / {@link #anchorRootLoc}) and reused
-     *  across every invocation. Called only on the main thread (one
-     *  call per overlay open).
-     *
-     *  @param card                  the card whose LayoutParams will be mutated
-     *  @param defaultTopMarginPx    fallback top margin in px
-     *  @param defaultRightMarginPx  fallback right margin in px */
-    private void anchorCardUnderGear(View card,
-                                     int defaultTopMarginPx,
-                                     int defaultRightMarginPx) {
-        int topMargin   = defaultTopMarginPx;
-        int rightMargin = defaultRightMarginPx;
-        View mb = mapperBtnView;
-        FrameLayout r = root;
-        if (mb != null && r != null && mb.getWidth() > 0) {
-            int[] mbLoc = anchorMbLoc;
-            int[] rLoc  = anchorRootLoc;
-            mb.getLocationOnScreen(mbLoc);
-            r .getLocationOnScreen(rLoc);
-            int mbBottomInRoot = mbLoc[1] - rLoc[1] + mb.getHeight();
-            int mbRightInRoot  = mbLoc[0] - rLoc[0] + mb.getWidth();
-            int rW = r.getWidth() > 0 ? r.getWidth() : screenW;
-            topMargin   = mbBottomInRoot + dp(4);
-            rightMargin = rW - mbRightInRoot;
-            if (rightMargin < dp(8)) rightMargin = dp(8);
-        }
-        FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) card.getLayoutParams();
-        lp.gravity     = Gravity.TOP | Gravity.END;
-        lp.topMargin   = topMargin;
-        lp.rightMargin = rightMargin;
-        card.setLayoutParams(lp);
-    }
-
     private int dp(int v) { return Math.round(v * density); }
 
     private void loadLayoutOptions() {
@@ -12812,12 +11631,11 @@ public class LauncherActivity extends Activity {
     /** Compute 5:3 tvOS-style app cards for both the favorites shelf and the
      *  lower grid using the persisted density options. */
     private void computeTileDims() {
-        int gap = NativeTheme.px(this, 26);
-        int avail = screenW - NativeTheme.px(this, 68*2 + 25*2) - gap*(layoutColumns-1);
-        tileWpx = Math.max(NativeTheme.px(this, 90), avail / layoutColumns);
+        tileWpx = Math.max(NativeTheme.px(this, 90), At4kHomeLayout.tileWidthPx(screenW, layoutColumns,
+                NativeTheme.px(this, At4kHomeLayout.CONTENT_MARGIN), NativeTheme.px(this, At4kHomeLayout.TILE_SIDE)));
         bannerHpx = At4kHomeLayout.tileHeightPx(tileWpx);
         tileCornerPx = At4kHomeLayout.cornerRadiusPx(bannerHpx, cardCornerPercent);
-        cellHpx = bannerHpx + NativeTheme.px(this, 46);
+        cellHpx = bannerHpx + NativeTheme.px(this, At4kHomeLayout.TRAY_PADDING) * 2;
     }
 
     /** Clip a small list/chip {@link ImageView} to a circle so the shared

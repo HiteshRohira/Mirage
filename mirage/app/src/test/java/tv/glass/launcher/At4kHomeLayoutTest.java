@@ -62,4 +62,22 @@ public class At4kHomeLayoutTest {
         assertFalse(At4kHomeLayout.shouldBlurBackground(5, 6));
         assertTrue(At4kHomeLayout.shouldBlurBackground(6, 6));
     }
+
+    @Test
+    public void everyColumnCountFillsTheRowBetweenTheMargins() {
+        int screen = 1920, margin = 129, side = 20;
+        for (int columns = LayoutOptions.MIN_COLUMNS; columns <= LayoutOptions.MAX_COLUMNS; columns++) {
+            int tile = At4kHomeLayout.tileWidthPx(screen, columns, margin, side);
+            int spare = screen - margin * 2 - At4kHomeLayout.rowWidthPx(columns, tile, side);
+            assertTrue("row fits at " + columns, spare >= 0);
+            assertTrue("only rounding is left over at " + columns, spare < columns);
+        }
+    }
+
+    @Test
+    public void shortRowIsOnlyAsWideAsItsTiles() {
+        assertEquals(0, At4kHomeLayout.rowWidthPx(0, 300, 20));
+        assertEquals(300, At4kHomeLayout.rowWidthPx(1, 300, 20));
+        assertEquals(4 * 300 + 3 * 40, At4kHomeLayout.rowWidthPx(4, 300, 20));
+    }
 }

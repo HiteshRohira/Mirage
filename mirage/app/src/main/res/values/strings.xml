@@ -33,7 +33,7 @@
     <!-- Context menu items shown over a focused shelf icon. The leading
          glyph is a Unicode symbol drawn inline with the visible label. -->
     <string name="menu_uninstall">Uninstall</string>
-    <string name="menu_app_info">App Info</string>
+    <string name="menu_app_info">App info</string>
     <string name="menu_move">Move</string>
     <string name="menu_hide">Hide</string>
     <string name="menu_change_icon">Change icon</string>
@@ -48,14 +48,18 @@
     <string name="keymap_not_assigned">Not assigned</string>
     <!-- Picker title; %1$s is the human-readable label of the remote key
          being bound (Red, Green, Menu, etc.) -->
-    <string name="keymap_pick_app_for">Pick app for %1$s</string>
+    <string name="keymap_pick_app_for">%1$s button</string>
     <!-- Hidden-apps manager title. The manager now lists ONLY hidden apps;
          pressing OK on a row unhides it. Hiding is done from the long-press
          context menu's "Hide" row. Kept short so the card hugs its content
          (no dead space) and matches the button-shortcuts list width. -->
-    <string name="keymap_hide_title">OK to unhide</string>
+    <string name="keymap_hide_title">Hidden apps</string>
     <!-- Shown in the hidden-apps manager when nothing is hidden. -->
+    <string name="keymap_hide_caption">Select an app to show it again</string>
     <string name="keymap_hide_empty">No hidden apps</string>
+    <string name="keymap_hide_empty_caption">Hold Select on an app and choose Hide to put it here.</string>
+    <string name="keymap_caption">Open an app with a button on your remote</string>
+    <string name="keymap_pick_caption">Choose which app it opens</string>
 
     <!-- Settings panel rows (v1.3.0). The panel opens as a dropdown
          under the gear toolbar pill and replaces both the wallpaper pill
@@ -63,11 +67,11 @@
          at the bottom of the keymap card. -->
     <string name="settings_row_manage_hidden">Manage hidden apps</string>
     <string name="settings_row_button_shortcuts">Button shortcuts</string>
-    <string name="settings_row_appearance_menu">Appearance</string>
+    <string name="settings_row_appearance_menu">Layout &amp; style</string>
     <string name="settings_row_apps_menu">Apps &amp; shortcuts</string>
     <string name="settings_row_device_menu">Default home &amp; backup</string>
-    <string name="settings_title_main">Settings</string>
-    <string name="settings_title_appearance">Appearance</string>
+    <string name="settings_title_main">Appearance</string>
+    <string name="settings_title_appearance">Layout &amp; style</string>
     <string name="settings_title_wallpaper">Wallpaper &amp; idle</string>
     <string name="settings_title_apps">Apps &amp; shortcuts</string>
     <string name="settings_title_device">Default home &amp; backup</string>
@@ -80,9 +84,9 @@
     <string name="settings_summary_no_folder">No slideshow folder</string>
     <string name="settings_summary_system_wallpaper">System wallpaper</string>
     <string name="settings_summary_slideshow">Slideshow %1$s</string>
-    <string name="settings_summary_wallpaper">%1$s · idle %2$s</string>
+    <string name="settings_summary_wallpaper">%1$s · hides after %2$s</string>
     <string name="settings_summary_apps">Hidden apps and remote buttons</string>
-    <string name="settings_summary_device">Default home %1$s · backup and restore</string>
+    <string name="settings_summary_device">Default home: %1$s</string>
     <string name="settings_clock_full">Full clock</string>
     <string name="settings_clock_time">Time only</string>
     <string name="settings_clock_off">Clock off</string>
@@ -91,12 +95,16 @@
     <string name="settings_row_focus_border">Focus border</string>
     <string name="settings_row_focus_color">Focus color</string>
     <string name="settings_row_favorites_background">Favorites background</string>
-    <string name="settings_value_columns">&lt; %1$d &gt;</string>
-    <string name="settings_value_percent">&lt; %1$d%% &gt;</string>
-    <string name="settings_value_focus_color">&lt; %1$s &gt;</string>
-    <string name="settings_value_open">%1$s  ›</string>
-    <string name="settings_hint_open">↑↓ Move  ·  OK Open  ·  Back</string>
-    <string name="settings_hint_adjust">↑↓ Move  ·  ←→ Change  ·  OK Select  ·  Back</string>
+    <string name="settings_value_columns">‹ %1$d ›</string>
+    <string name="settings_value_percent">‹ %1$d%% ›</string>
+    <string name="settings_value_choice">‹ %1$s ›</string>
+    <!-- One line under each Appearance page title. -->
+    <string name="settings_caption_main">How your home screen looks and works</string>
+    <string name="settings_caption_adjust">Press left or right to change a setting</string>
+    <string name="settings_caption_apps">Hidden apps and remote buttons</string>
+    <string name="settings_caption_device">Home app, backup and restore</string>
+    <string name="settings_caption_backup">Save your setup, or bring it back</string>
+    <string name="settings_caption_launcher_setup">What the Home button opens</string>
     <string name="settings_row_system_wallpaper">Use system wallpaper</string>
     <string name="settings_row_set_wallpaper">Set wallpaper</string>
     <string name="settings_row_wallpaper_menu">Wallpaper &amp; idle</string>
@@ -147,13 +155,19 @@
     <string name="bt_status_not_connected">Not connected</string>
     <string name="bt_panel_pair_new">Pair new device</string>
     <string name="bt_panel_settings">Bluetooth settings</string>
-    <string name="bt_panel_off">Bluetooth is off. Turn it on in Settings.</string>
-    <string name="bt_panel_need_permission">Allow Nearby devices to see your Bluetooth devices here.</string>
-    <string name="bt_panel_no_devices">No paired devices yet.</string>
-    <string name="bt_panel_more">%d more in system Settings</string>
+    <string name="bt_panel_off">Bluetooth is off</string>
+    <string name="bt_panel_off_caption">Turn it on in System settings.</string>
+    <string name="bt_panel_need_permission">Nearby devices isn\'t allowed</string>
+    <string name="bt_panel_need_permission_caption">Allow it in System settings to see your Bluetooth devices here.</string>
+    <string name="bt_panel_no_devices">Nothing paired yet</string>
+    <string name="bt_panel_no_devices_caption">Add headphones, a speaker or a controller.</string>
+    <string name="bt_panel_more">%d more in System settings</string>
     <string name="bt_panel_available">Available to pair</string>
-    <string name="bt_panel_searching">Searching… put your device in pairing mode.</string>
-    <string name="bt_panel_none_found">No devices found. Make sure yours is in pairing mode.</string>
+    <string name="bt_panel_searching">Searching…</string>
+    <string name="bt_panel_searching_caption">This can take up to a minute.</string>
+    <string name="bt_panel_scan_caption">Put your device in pairing mode</string>
+    <string name="bt_panel_none_found">No devices found</string>
+    <string name="bt_panel_none_found_caption">Check that yours is on and in pairing mode.</string>
     <string name="bt_panel_search_again">Search again</string>
     <string name="bt_status_pair">Pair</string>
     <string name="bt_status_pairing">Pairing…</string>
@@ -164,7 +178,7 @@
     <string name="bt_status_disconnecting">Disconnecting…</string>
     <string name="bt_action_connect">Connect</string>
     <string name="bt_action_disconnect">Disconnect</string>
-    <string name="bt_panel_open_settings">Open Settings</string>
+    <string name="bt_panel_open_settings">System settings</string>
     <string name="bt_detail_rename_unpair">Rename or unpair</string>
     <string name="toast_bt_connect_failed">Couldn\'t connect to %s. Try again from system Settings.</string>
     <string name="toast_bt_disconnect_failed">Couldn\'t disconnect %s. Try again from system Settings.</string>
@@ -198,25 +212,33 @@
     <string name="toast_slideshow_pick_folder">Pick a slideshow folder first</string>
     <string name="toast_slideshow_need_permission">Photo access is needed to choose a folder</string>
     <string name="toast_slideshow_no_folders">No image folders found</string>
-    <string name="folder_picker_title">Choose a slideshow folder</string>
-    <string name="settings_row_ambient_background">App-colour ambient background</string>
+    <string name="folder_picker_title">Slideshow folder</string>
+    <string name="folder_picker_caption">Choose the photos to show</string>
+    <string name="settings_row_ambient_background">Ambient background</string>
     <string name="settings_key_description">Open Mirage Control Center over your current app using the Settings trigger chosen in Mirage. Screen content is never read.</string>
     <string name="panel_launcher_settings">Launcher settings</string>
-    <string name="panel_launcher_settings_subtitle">Appearance &amp; trigger</string>
+    <string name="panel_launcher_settings_subtitle">Look and shortcuts</string>
+    <string name="panel_launcher_settings_caption">Look, shortcuts and backup</string>
+    <string name="panel_appearance_subtitle">Layout, wallpaper, apps and backup</string>
+    <string name="panel_airplay_caption">Show your iPhone, iPad or Mac on the TV</string>
+    <string name="panel_remote_caption">Control this TV from your phone</string>
+    <string name="panel_inputs_caption">Choose what to watch</string>
     <string name="panel_shortcut_title">Settings trigger</string>
-    <string name="panel_shortcut_saved">Settings trigger saved.</string>
-    <string name="panel_shortcut_restored">Default settings trigger restored.</string>
+    <string name="panel_shortcut_subtitle">Remote button for Control Center</string>
+    <string name="panel_shortcut_caption">The remote button that opens Control Center</string>
+    <string name="panel_shortcut_saved">Saved.</string>
+    <string name="panel_shortcut_restored">Default button restored.</string>
     <string name="panel_shortcut_tap">Tap</string>
-    <string name="panel_shortcut_tap_description">Open Control Center with a quick press</string>
+    <string name="panel_shortcut_tap_description">A quick press opens Control Center</string>
     <string name="panel_shortcut_hold">Hold</string>
-    <string name="panel_shortcut_hold_description">Open Control Center with a long press</string>
+    <string name="panel_shortcut_hold_description">A long press opens Control Center</string>
     <string name="panel_shortcut_reset">Restore default</string>
-    <string name="panel_shortcut_hint">Choose how to open Control Center, then press a spare remote button. Android may reserve buttons such as Home.</string>
-    <string name="panel_shortcut_capture_tap">Press and release the button to use for Tap. Press Back to cancel.</string>
-    <string name="panel_shortcut_capture_hold">Press and release the button to use for Hold. Press Back to cancel.</string>
-    <string name="panel_shortcut_release">Release the button to save the Settings trigger.</string>
-    <string name="panel_shortcut_reserved">Choose a different button. Navigation and device controls are reserved.</string>
-    <string name="panel_shortcut_home_only">The Settings trigger works in Mirage. Enable Mirage Settings button in Accessibility to use it over other apps.</string>
-    <string name="panel_shortcut_accessibility">Accessibility settings</string>
+    <string name="panel_shortcut_hint">Choose Tap or Hold, then press a spare button.</string>
+    <string name="panel_shortcut_capture_tap">Press the button for Tap, or Back to cancel.</string>
+    <string name="panel_shortcut_capture_hold">Press the button for Hold, or Back to cancel.</string>
+    <string name="panel_shortcut_release">Let go to save it.</string>
+    <string name="panel_shortcut_reserved">The TV needs that button. Try another one.</string>
+    <string name="panel_shortcut_home_only">Turn on Mirage Settings button in Accessibility</string>
+    <string name="panel_shortcut_accessibility">Use it in other apps</string>
     <string name="panel_shortcut_accessibility_unavailable">Accessibility settings are unavailable on this TV.</string>
 </resources>

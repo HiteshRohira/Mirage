@@ -197,9 +197,9 @@ public class LauncherCustomizationTest {
                         R.string.settings_row_wallpaper_menu,
                         R.string.settings_row_apps_menu,
                         R.string.settings_row_device_menu);
-                assertEquals(activity.getString(R.string.settings_hint_open),
-                        ((android.widget.TextView) field(activity, "settingsHintView"))
-                                .getText().toString());
+                assertEquals(activity.getString(R.string.settings_caption_main),
+                        ((SheetUi.Header) field(activity, "settingsHeader"))
+                                .caption.getText().toString());
 
                 invoke(activity, "activateSettingsRowId", new Class<?>[] {int.class},
                         staticField(LauncherActivity.class, "SR_APPS_MENU"));
@@ -271,10 +271,7 @@ public class LauncherCustomizationTest {
             ViewGroup row = (ViewGroup) column.getChildAt(i);
             android.widget.TextView label = (android.widget.TextView) row.getChildAt(0);
             String text = label.getText().toString();
-            String expectedLabel = titleRes == R.string.settings_title_main
-                    && rowLabelResources[i] == R.string.settings_row_appearance_menu
-                    ? "Layout & style" : activity.getString(rowLabelResources[i]);
-            assertEquals(expectedLabel, text.split("\\n", 2)[0]);
+            assertEquals(activity.getString(rowLabelResources[i]), text.split("\\n", 2)[0]);
             android.widget.LinearLayout.LayoutParams labelParams =
                     (android.widget.LinearLayout.LayoutParams) label.getLayoutParams();
             assertEquals(0, labelParams.width);
@@ -282,8 +279,7 @@ public class LauncherCustomizationTest {
             int expectedMargin = row.getChildCount() > 1
                     ? Math.round(10 * activity.getResources().getDisplayMetrics().density) : 0;
             assertEquals(expectedMargin, labelParams.getMarginEnd());
-            assertEquals(Math.round(250 * activity.getResources()
-                    .getDisplayMetrics().density), row.getMinimumWidth());
+            assertEquals(NativeTheme.px(activity, SheetUi.ROW_H), row.getMinimumHeight());
             if (row.getChildCount() > 1) {
                 android.widget.TextView indicator =
                         (android.widget.TextView) row.getChildAt(1);
@@ -351,8 +347,8 @@ public class LauncherCustomizationTest {
                         String cornerText = ((android.widget.TextView)
                                 ((ViewGroup) current.getChildAt(1)).getChildAt(1))
                                 .getText().toString();
-                        return "< 5 >".equals(columnsText)
-                                && "< 18% >".equals(cornerText)
+                        return "‹ 5 ›".equals(columnsText)
+                                && "‹ 18% ›".equals(cornerText)
                                 && preferences.getInt(columnsKey, -1) == 5
                                 && preferences.getInt(cornerKey, -1) == 18
                                 && (Boolean) field(activity, "layoutApplyPending")
@@ -364,20 +360,20 @@ public class LauncherCustomizationTest {
                 assertEquals(activity.getString(R.string.settings_title_appearance),
                         ((android.widget.TextView) field(activity, "settingsTitleView"))
                                 .getText().toString());
-                assertEquals(activity.getString(R.string.settings_hint_adjust),
-                        ((android.widget.TextView) field(activity, "settingsHintView"))
-                                .getText().toString());
+                assertEquals(activity.getString(R.string.settings_caption_adjust),
+                        ((SheetUi.Header) field(activity, "settingsHeader"))
+                                .caption.getText().toString());
                 assertEquals(6, column.getChildCount());
                 assertEquals(activity.getString(R.string.settings_row_layout_columns),
                         ((android.widget.TextView) ((ViewGroup) column.getChildAt(0))
                                 .getChildAt(0)).getText().toString());
-                assertEquals("< 5 >", ((android.widget.TextView)
+                assertEquals("‹ 5 ›", ((android.widget.TextView)
                         ((ViewGroup) column.getChildAt(0)).getChildAt(1)).getText().toString());
-                assertEquals("< 18% >", ((android.widget.TextView)
+                assertEquals("‹ 18% ›", ((android.widget.TextView)
                         ((ViewGroup) column.getChildAt(1)).getChildAt(1)).getText().toString());
                 assertEquals("Off", ((android.widget.TextView)
                         ((ViewGroup) column.getChildAt(2)).getChildAt(1)).getText().toString());
-                assertEquals("< Cyan >", ((android.widget.TextView)
+                assertEquals("‹ Cyan ›", ((android.widget.TextView)
                         ((ViewGroup) column.getChildAt(3)).getChildAt(1)).getText().toString());
                 assertEquals(5, preferences.getInt(columnsKey, -1));
                 assertEquals(18, preferences.getInt(cornerKey, -1));

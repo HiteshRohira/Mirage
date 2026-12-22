@@ -13,24 +13,19 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
 import android.content.pm.PackageManager;
-import android.graphics.Typeface;
-import android.graphics.drawable.GradientDrawable;
 import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.ParcelUuid;
 import android.text.TextUtils;
-import android.util.TypedValue;
-import android.view.Gravity;
 import android.view.KeyEvent;
 import android.view.MotionEvent;
 import android.view.SoundEffectConstants;
 import android.view.View;
 import android.view.animation.Interpolator;
 import android.widget.FrameLayout;
-import android.widget.ImageView;
 import android.widget.LinearLayout;
-import android.widget.TextView;
+import android.widget.ScrollView;
 
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -87,7 +82,6 @@ final class BluetoothPanel {
     private static final int ACT_DEVICE_SETTINGS = 7;
     private static final int ACT_OPEN_SETTINGS = 8;
 
-    private static final int MUTED = 0xA6FFFFFF;
     private static final long AUDIO_TIMEOUT_MS = 20_000L;
     private static final String UUID_A2DP_SINK = "0000110b-0000-1000-8000-00805f9b34fb";
 
@@ -97,6 +91,7 @@ final class BluetoothPanel {
         final int iconRes;
         final String text;
         final String status;
+        /** Trailing status dot, or 0 for none. */
         final int statusColor;
         final BluetoothDevice device;
 
@@ -116,13 +111,12 @@ final class BluetoothPanel {
 
     private final Activity activity;
     private final Host host;
-    private final float density;
 
     private FrameLayout overlay;
     private LinearLayout card;
     private LinearLayout column;
-    private TextView title, subtitle;
-    private ImageView backGlyph;
+    private ScrollView scroll;
+    private SheetUi.Header header;
 
     private final List<Row> rows = new ArrayList<>();
     private final List<Row> renderedRows = new ArrayList<>();
@@ -150,7 +144,6 @@ final class BluetoothPanel {
     BluetoothPanel(Activity activity, Host host, float density) {
         this.activity = activity;
         this.host = host;
-        this.density = density;
     }
 
     boolean isVisible() {
@@ -239,6 +232,8 @@ final class BluetoothPanel {
         overlay = null;
         card = null;
         column = null;
+        scroll = null;
+        header = null;
     }
 
     boolean handleKeyDown(int kc) {
@@ -294,45 +289,21 @@ final class BluetoothPanel {
         ov.setFocusable(true);
 
         LinearLayout c = new LinearLayout(activity);
-        c.setOrientation(LinearLayout.VERTICAL);
-        c.setBackground(NativeTheme.glass(activity,30,true));
-        c.setPadding(px(26),px(30),px(26),px(26));
+        SheetUi.inset(c);
+        c.setBackground(NativeTheme.glass(activity, NativeTheme.R_SHEET, true));
         c.setElevation(px(18));
         c.setClipToOutline(true);
 
-        LinearLayout head = new LinearLayout(activity);
-        head.setGravity(Gravity.CENTER_VERTICAL);
-        backGlyph = new ImageView(activity);
-        backGlyph.setImageResource(R.drawable.ic_feather_chevron);
-        backGlyph.setRotation(180);
-        backGlyph.setColorFilter(0xFFF1EDF7);
-        LinearLayout.LayoutParams bl = new LinearLayout.LayoutParams(px(22), px(22));
-        bl.setMarginEnd(px(10));
-        head.addView(backGlyph, bl);
-        title = new TextView(activity);
-        title.setTypeface(NativeTheme.light());
-        title.setTextColor(0xFFF8F7FA);
-        title.setTextSize(TypedValue.COMPLEX_UNIT_PX, NativeTheme.textPx(activity, 30));
-        title.setIncludeFontPadding(false);
-        title.setSingleLine(true);
-        title.setEllipsize(TextUtils.TruncateAt.END);
-        head.addView(title, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
-        c.addView(head);
-        subtitle = new TextView(activity);
-        subtitle.setTypeface(NativeTheme.regular());
-        subtitle.setTextColor(0xFFD4CEDA);
-        subtitle.setTextSize(TypedValue.COMPLEX_UNIT_PX, NativeTheme.textPx(activity, 14));
-        subtitle.setIncludeFontPadding(false);
-        LinearLayout.LayoutParams sl = new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-        sl.topMargin = px(6);
-        sl.bottomMargin = px(14);
-        c.addView(subtitle, sl);
+        header = new SheetUi.Header(c, "Bluetooth", null, true);
 
         LinearLayout col = new LinearLayout(activity);
         col.setOrientation(LinearLayout.VERTICAL);
-        c.addView(col, new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+        // A long device list scrolls; the highlight pulls its row into view.
+        ScrollView sv = new ScrollView(activity);
+        sv.setVerticalScrollBarEnabled(false);
+        sv.setFocusable(false);
+        sv.addView(col, new ScrollView.LayoutParams(-1, -2));
+        c.addView(sv, new LinearLayout.LayoutParams(-1, 0, 1));
 
         c.setLayoutParams(NativeTheme.sheetParams(activity));
         ov.addView(c);
@@ -340,6 +311,7 @@ final class BluetoothPanel {
         overlay = ov;
         card = c;
         column = col;
+        scroll = sv;
     }
 
     /** The sheet always docks to the right edge, like Control Center. */
@@ -356,19 +328,18 @@ final class BluetoothPanel {
     }
 
     private void renderHeader() {
-        if (title == null) return;
+        if (header == null) return;
         boolean nested = scanMode || detail != null || host.returnsToControlCenter();
-        backGlyph.setVisibility(nested ? View.VISIBLE : View.GONE);
+        header.setBack(nested);
         if (scanMode) {
-            title.setText(str(R.string.bt_panel_pair_new));
-            subtitle.setText(discovering ? str(R.string.bt_panel_searching)
-                    : "Put your device in pairing mode, then select it");
+            header.title.setText(str(R.string.bt_panel_pair_new));
+            header.setCaption(str(R.string.bt_panel_scan_caption));
         } else if (detail != null) {
-            title.setText(nameOf(detail));
-            subtitle.setText(deviceKind(detail));
+            header.title.setText(nameOf(detail));
+            header.setCaption(deviceKind(detail));
         } else {
-            title.setText("Bluetooth");
-            subtitle.setText(host.subtitle());
+            header.title.setText("Bluetooth");
+            header.setCaption(host.subtitle());
         }
     }
 
@@ -416,9 +387,11 @@ final class BluetoothPanel {
     private void buildListRows() {
         BluetoothAdapter a = adapter();
         if (!hasConnectPermission()) {
-            rows.add(info(str(R.string.bt_panel_need_permission)));
+            rows.add(info(R.drawable.ic_bt_off, str(R.string.bt_panel_need_permission),
+                    str(R.string.bt_panel_need_permission_caption)));
         } else if (a == null || !isEnabled(a)) {
-            rows.add(info(str(R.string.bt_panel_off)));
+            rows.add(info(R.drawable.ic_bt_off, str(R.string.bt_panel_off),
+                    str(R.string.bt_panel_off_caption)));
         } else {
             List<BluetoothDevice> connected = new ArrayList<>();
             List<BluetoothDevice> idle = new ArrayList<>();
@@ -443,9 +416,10 @@ final class BluetoothPanel {
                     rows.add(pairedRow(d, false));
                 }
             }
-            if (total == 0) rows.add(info(str(R.string.bt_panel_no_devices)));
+            if (total == 0) rows.add(info(R.drawable.ic_bt, str(R.string.bt_panel_no_devices),
+                    str(R.string.bt_panel_no_devices_caption)));
             else if (total > MAX_LISTED_DEVICES) {
-                rows.add(info(activity.getString(R.string.bt_panel_more,
+                rows.add(label(activity.getString(R.string.bt_panel_more,
                         total - MAX_LISTED_DEVICES)));
             }
             rows.add(action(ACT_PAIR_NEW, R.drawable.ic_btp_add, str(R.string.bt_panel_pair_new)));
@@ -465,10 +439,10 @@ final class BluetoothPanel {
         if (target != null) {
             return device(d, str(target == BluetoothProfile.STATE_CONNECTED
                     ? R.string.bt_status_connecting : R.string.bt_status_disconnecting),
-                    MUTED, ROW_ACTION, ACT_OPEN_DEVICE);
+                    NativeTheme.BUSY, ROW_ACTION, ACT_OPEN_DEVICE);
         }
         return device(d, str(connected ? R.string.bt_status_connected : R.string.bt_status_not_connected),
-                connected ? EdgeGlassStyle.VALUE_ACCENT : MUTED, ROW_ACTION, ACT_OPEN_DEVICE);
+                connected ? NativeTheme.OK : 0, ROW_ACTION, ACT_OPEN_DEVICE);
     }
 
     private void buildDetailRows(BluetoothDevice d) {
@@ -491,7 +465,8 @@ final class BluetoothPanel {
                     str(a2dpUp ? R.string.bt_action_disconnect : R.string.bt_action_connect)));
             any = true;
         } else if (!connected && isInputDevice(d)) {
-            rows.add(info(activity.getString(R.string.bt_detail_press_button, nameOf(d))));
+            rows.add(info(R.drawable.ic_btp_remote,
+                    activity.getString(R.string.bt_detail_press_button, nameOf(d)), null));
         }
         if (deviceSettingsScreen) {
             rows.add(action(ACT_DEVICE_SETTINGS, R.drawable.ic_btp_settings,
@@ -502,22 +477,24 @@ final class BluetoothPanel {
     }
 
     private void buildScanRows() {
-        rows.add(label(str(R.string.bt_panel_available)));
         if (discovering) {
-            rows.add(new Row(ROW_INFO, 0, R.drawable.ic_btp_searching,
-                    str(R.string.bt_panel_searching), null, 0, null));
+            rows.add(info(R.drawable.ic_btp_searching, str(R.string.bt_panel_searching),
+                    str(R.string.bt_panel_searching_caption)));
         } else if (found.isEmpty()) {
-            rows.add(info(str(R.string.bt_panel_none_found)));
+            rows.add(info(R.drawable.ic_bt, str(R.string.bt_panel_none_found),
+                    str(R.string.bt_panel_none_found_caption)));
         }
+        if (!found.isEmpty()) rows.add(label(str(R.string.bt_panel_available)));
         for (BluetoothDevice d : found.values()) {
             String status;
-            int color = MUTED;
-            if (sameDevice(d, pairing)) status = str(R.string.bt_status_pairing);
-            else if (failedPairs.contains(d.getAddress())) status = str(R.string.bt_status_pair_failed);
-            else {
-                status = str(R.string.bt_status_pair);
-                color = EdgeGlassStyle.VALUE_ACCENT;
-            }
+            int color = 0;
+            if (sameDevice(d, pairing)) {
+                status = str(R.string.bt_status_pairing);
+                color = NativeTheme.BUSY;
+            } else if (failedPairs.contains(d.getAddress())) {
+                status = str(R.string.bt_status_pair_failed);
+                color = NativeTheme.ERROR;
+            } else status = str(R.string.bt_status_pair);
             rows.add(device(d, status, color, ROW_ACTION, ACT_PAIR_DEVICE));
         }
         if (!discovering) {
@@ -528,7 +505,10 @@ final class BluetoothPanel {
 
     private Row label(String t) { return new Row(ROW_LABEL, 0, 0, t, null, 0, null); }
 
-    private Row info(String t) { return new Row(ROW_INFO, 0, 0, t, null, 0, null); }
+    /** An empty or waiting state: icon, what is going on, what to do. */
+    private Row info(int icon, String t, String caption) {
+        return new Row(ROW_INFO, 0, icon, t, caption, 0, null);
+    }
 
     private Row action(int act, int icon, String t) {
         return new Row(ROW_ACTION, act, icon, t, null, 0, null);
@@ -550,7 +530,7 @@ final class BluetoothPanel {
         paintedSelection=Integer.MIN_VALUE;
         for (int i = 0; i < rows.size(); i++) {
             Row r = rows.get(i);
-            View v = (r.type == ROW_LABEL) ? labelView(r) : rowView(r);
+            View v = r.type == ROW_LABEL ? SheetUi.section(activity, r.text) : rowView(r);
             if (r.selectable()) {
                 final int idx = i;
                 v.setClickable(true);
@@ -561,7 +541,7 @@ final class BluetoothPanel {
                     activate(idx);
                 });
             }
-            col.addView(v);
+            SheetUi.add(col, v);
         }
         paintSelection();
     }
@@ -578,112 +558,45 @@ final class BluetoothPanel {
         return true;
     }
 
-    private View labelView(Row r) {
-        TextView t = new TextView(activity);
-        t.setText(r.text);
-        t.setTextColor(0x99FFFFFF);
-        t.setTextSize(TypedValue.COMPLEX_UNIT_PX, NativeTheme.textPx(activity, 12));
-        t.setTypeface(NativeTheme.medium());
-        t.setAllCaps(true);
-        t.setLetterSpacing(0.1f);
-        t.setPadding(px(6), px(14), px(6), px(8));
-        return t;
-    }
-
+    /** The shared sheet row. This panel moves its own highlight, so rows are
+     *  never focusable themselves. */
     private View rowView(Row r) {
-        LinearLayout row = new LinearLayout(activity);
-        row.setOrientation(LinearLayout.HORIZONTAL);
-        row.setGravity(Gravity.CENTER_VERTICAL);
-        boolean info = r.type == ROW_INFO;
-        row.setPadding(px(16), px(info ? 6 : 10), px(16), px(info ? 6 : 10));
-        row.setMinimumHeight(px(info ? 40 : 60));
-        NativeTheme.setRow(row,false,18);
-        if (info) row.getBackground().setAlpha(0);
-
-        if (r.iconRes != 0) {
-            ImageView icon = new ImageView(activity);
-            icon.setImageResource(r.iconRes);
-            LinearLayout.LayoutParams ilp = new LinearLayout.LayoutParams(px(22), px(22));
-            ilp.setMarginEnd(px(14));
-            row.addView(icon, ilp);
+        if (!r.selectable()) return SheetUi.info(activity, r.iconRes, r.text, r.status);
+        View dot = null;
+        if (r.statusColor != 0) {
+            dot = new SheetUi.Dot(activity, r.statusColor);
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(px(12), px(12));
+            lp.setMarginStart(px(12));
+            dot.setLayoutParams(lp);
+        } else if (r.action == ACT_SETTINGS || r.action == ACT_OPEN_SETTINGS || r.action == ACT_DEVICE_SETTINGS) {
+            dot = SheetUi.chevron(activity);
         }
-
-        LinearLayout words = new LinearLayout(activity);
-        words.setOrientation(LinearLayout.VERTICAL);
-        TextView label = new TextView(activity);
-        label.setText(r.text);
-        label.setTextSize(TypedValue.COMPLEX_UNIT_PX, NativeTheme.textPx(activity, info ? 13 : 16));
-        label.setTypeface(NativeTheme.regular());
-        label.setIncludeFontPadding(false);
-        label.setSingleLine(!info);
-        label.setMaxLines(info ? 3 : 1);
-        label.setEllipsize(TextUtils.TruncateAt.END);
-        words.addView(label);
-        if (r.status != null) {
-            TextView st = new TextView(activity);
-            st.setText(r.status);
-            st.setTextSize(TypedValue.COMPLEX_UNIT_PX, NativeTheme.textPx(activity, 12));
-            st.setTypeface(NativeTheme.regular());
-            st.setIncludeFontPadding(false);
-            st.setSingleLine(true);
-            st.setTag("status");
-            LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(
-                    LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-            slp.topMargin = px(5);
-            words.addView(st, slp);
-        }
-        row.addView(words, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
-
-        if (r.type == ROW_ACTION && r.device != null) {
-            ImageView chevron = new ImageView(activity);
-            chevron.setImageResource(R.drawable.ic_feather_chevron);
-            row.addView(chevron, new LinearLayout.LayoutParams(px(16), px(16)));
-        }
-
+        LinearLayout row = SheetUi.plate(activity, r.iconRes, r.text, r.status, dot);
         // A screen reader hears the device, its state and what selecting does.
-        if (r.selectable()) {
-            row.setContentDescription(r.text + (r.status != null ? ", " + r.status : "")
-                    + (r.device != null ? ", double-tap to " + (r.type == ROW_ACTION ? "open" : "connect or disconnect") : ""));
-        }
-        LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-        rlp.bottomMargin = px(8);
-        row.setLayoutParams(rlp);
+        row.setContentDescription(r.text + (r.status != null ? ", " + r.status : "")
+                + (r.device == null ? "" : r.action == ACT_PAIR_DEVICE ? ", double-tap to pair"
+                : ", double-tap to connect or disconnect"));
         return row;
     }
 
     private void paintSelection() {
         LinearLayout col = column;
         if (col == null) return;
-        if(paintedSelection==selected)return;
+        if (paintedSelection == selected) return;
         for (int i = 0; i < col.getChildCount() && i < rows.size(); i++) {
-            Row r = rows.get(i);
-            View v = col.getChildAt(i);
-            if (!(v instanceof LinearLayout)) continue;
-            LinearLayout row = (LinearLayout) v;
+            if (!rows.get(i).selectable()) continue;
+            View row = col.getChildAt(i);
             boolean sel = i == selected;
             if (sel && i != announcedSelection) {
                 announcedSelection = i;
                 CharSequence d = row.getContentDescription();
                 if (d != null) NativeTheme.announce(row, d);
             }
-            if (r.type != ROW_INFO) NativeTheme.setRow(row,sel,18);
-            int text = sel ? 0xFF222029 : (r.type == ROW_INFO ? 0xB3FFFFFF : 0xFFF8F7FA);
-            paintRow(row, r, sel, text);
+            SheetUi.select(row, sel);
+            // The first row also brings back the headings above it.
+            if (sel) SheetUi.reveal(scroll, i == firstSelectable() ? col.getChildAt(0) : row);
         }
-        paintedSelection=selected;
-    }
-
-    private void paintRow(View v, Row r, boolean sel, int text) {
-        if (v instanceof ImageView) {
-            ((ImageView) v).setColorFilter(text);
-        } else if (v instanceof TextView) {
-            boolean isStatus = "status".equals(v.getTag());
-            ((TextView) v).setTextColor(isStatus ? (sel ? 0xFF625C68 : r.statusColor) : text);
-        } else if (v instanceof android.view.ViewGroup) {
-            android.view.ViewGroup g = (android.view.ViewGroup) v;
-            for (int k = 0; k < g.getChildCount(); k++) paintRow(g.getChildAt(k), r, sel, text);
-        }
+        paintedSelection = selected;
     }
 
     private void moveSelection(int dir) {
@@ -752,13 +665,6 @@ final class BluetoothPanel {
             default:
                 break;
         }
-    }
-
-    private void enterDetail(BluetoothDevice d) {
-        if (d == null) return;
-        detail = d;
-        selected = -1;
-        rebuild();
     }
 
     private void leaveDetail() {
@@ -1241,5 +1147,4 @@ final class BluetoothPanel {
 
     private String str(int res) { return activity.getString(res); }
 
-    private int dp(int v) { return Math.round(v * density); }
 }

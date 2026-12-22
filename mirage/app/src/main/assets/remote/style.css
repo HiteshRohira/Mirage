@@ -1,165 +1,186 @@
-:root{color-scheme:dark;font-family:ui-rounded,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;color:#f6f5f9;background:#121319;-webkit-tap-highlight-color:transparent;-webkit-text-size-adjust:100%;--glass:linear-gradient(150deg,#ffffff17,#ffffff07 60%,#ffffff10);--rim:#ffffff1c;--soft:#bdb7c6}
+/* Mirage phone remote. Flat and dark: tone and space separate things, not
+   borders. Off-white marks the primary thing, as on the TV. */
+:root{
+  color-scheme:dark;
+  --bg:#0b0b0d;          /* page, and wells inside sheets */
+  --plate:#1d1e23;       /* the ring, quieter controls, sheets */
+  --raised:#2a2b31;      /* main keys, and controls on a sheet */
+  --press:#4a4b54;       /* anything under a finger */
+  --text:#f2f1f4;
+  --muted:#a9a9b3;
+  --ink:#17181d;         /* text on off-white */
+  --good:#5fd08f;--wait:#f2c46b;--bad:#ff7a6e;
+  --r-key:22px;--r-field:16px;--r-sheet:28px;
+  --gap:10px;--side:20px;
+  --key-h:clamp(62px,9.6dvh,88px);
+  --minor-h:clamp(56px,7.8dvh,72px);
+  font-family:-apple-system,BlinkMacSystemFont,system-ui,"Segoe UI",sans-serif;
+  color:var(--text);background:var(--bg);
+  -webkit-tap-highlight-color:transparent;-webkit-text-size-adjust:100%}
 *{box-sizing:border-box}
+[hidden]{display:none!important}
 /* A remote is an app surface, not a page: lock the viewport so nothing scrolls,
    rubber-bands or pull-to-refreshes. Sheets scroll internally if ever needed. */
 html,body{height:100%;overflow:hidden;overscroll-behavior:none;position:fixed;inset:0;width:100%}
-body{margin:0;background:radial-gradient(ellipse 120% 60% at 85% -10%,#4a2f3a99,transparent 60%),radial-gradient(ellipse 90% 60% at -10% 60%,#22384a88,transparent 70%),#121319;user-select:none;-webkit-user-select:none;-webkit-touch-callout:none;touch-action:none}
-main{height:100%;max-width:460px;margin:auto;display:flex;flex-direction:column;padding:calc(34px + env(safe-area-inset-top)) 20px calc(10px + env(safe-area-inset-bottom))}
+body{margin:0;background:var(--bg);user-select:none;-webkit-user-select:none;-webkit-touch-callout:none;touch-action:none}
+h1,h2,p{margin:0}
 button,input,textarea{font:inherit;color:inherit}
-button{border:0;background:transparent;cursor:pointer;touch-action:manipulation;-webkit-user-select:none;user-select:none;transition:transform .12s ease,background-color .12s ease,opacity .2s}
-button:disabled{opacity:.32;cursor:default}
-button:focus-visible,input:focus-visible,textarea:focus-visible{outline:2px solid #d8c8f4;outline-offset:3px}
-svg{width:24px;height:24px;fill:none;stroke:currentColor;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round;pointer-events:none}
-.symbols{display:none}
+button{border:0;padding:0;background:transparent;cursor:pointer;touch-action:manipulation;-webkit-user-select:none;user-select:none;transition:background-color .16s ease,transform .1s ease}
+button:disabled{cursor:default}
+button:focus-visible{outline:2px solid var(--text);outline-offset:3px}
+svg{display:block;width:26px;height:26px;fill:none;stroke:currentColor;stroke-width:1.9;stroke-linecap:round;stroke-linejoin:round;pointer-events:none}
+svg.solid{fill:currentColor}
 .flip{transform:scaleX(-1)}
-header{display:flex;align-items:center;justify-content:space-between;gap:12px;flex:none}
-.eyebrow{font-size:10px;letter-spacing:.26em;color:#a9a3b3;margin:0 0 5px}
-.status{display:flex;align-items:center;gap:8px;margin:0;font-size:15px;color:#ece9f1}
-#dot{width:8px;height:8px;border-radius:50%;background:#e2b867;box-shadow:0 0 0 3px #e2b86722}
-.connected #dot{background:#7fdca2;box-shadow:0 0 0 3px #7fdca226,0 0 14px #7fdca266}
-.round{width:46px;height:46px;border-radius:50%;display:grid;place-items:center;background:var(--glass);border:1px solid var(--rim)}
-.round.small{width:38px;height:38px}
-.pill{margin-left:auto;min-height:40px;padding:0 16px;border-radius:20px;background:#ece8f2;color:#25212c;font-size:14px;font-weight:600}
-.steps{list-style:none;margin:4px 0 18px;padding:0;display:flex;flex-direction:column;gap:12px}
-.steps li{display:flex;align-items:center;gap:14px;font-size:15px;color:#e7e3ee}
-.step-icon{flex:none;width:40px;height:40px;border-radius:12px;display:grid;place-items:center;background:#ffffff12;border:1px solid #ffffff1c}
-.step-icon svg{width:21px;height:21px}
-.round:active,.key:active:not(:disabled),.key.pressed,.volume button:active:not(:disabled),.volume button.pressed{transform:scale(.94);background-color:#ffffff24}
-
-/* Touchpad: the largest target sits in the middle of the thumb's reach. */
-/* Spare height goes above the pad, so controls sit low, within thumb reach. */
-.pad-wrap{flex:1;display:flex;flex-direction:column;justify-content:flex-end;min-height:0;padding:14px 0 16px}
-.pad{position:relative;width:100%;aspect-ratio:1/1;max-height:100%;margin:0 auto;border-radius:38px;background:var(--glass);border:1px solid var(--rim);box-shadow:inset 0 1px 0 #ffffff14,0 18px 40px #0005;touch-action:none;overflow:hidden;outline:none}
-.pad-wrap{align-items:center}
-.pad{width:min(100%,var(--pad-size,100%))}
-.edge{position:absolute;display:grid;place-items:center;color:#ffffff59;transition:color .15s,transform .15s}
-.edge.up{top:14px;left:50%;transform:translateX(-50%)}
-.edge.down{bottom:14px;left:50%;transform:translateX(-50%) rotate(180deg)}
-.edge.left{left:14px;top:50%;transform:translateY(-50%) rotate(-90deg)}
-.edge.right{right:14px;top:50%;transform:translateY(-50%) rotate(90deg)}
-.edge.lit{color:#fff}
-.center{position:absolute;left:50%;top:50%;width:34%;aspect-ratio:1/1;transform:translate(-50%,-50%);border-radius:50%;display:grid;place-items:center;font-size:17px;font-weight:600;letter-spacing:.04em;color:#ffffffb3;border:1px solid #ffffff1f;background:#ffffff08;transition:background-color .15s,color .15s,transform .12s}
-.center.lit{background:#ece8f2;color:#25212c;transform:translate(-50%,-50%) scale(.96)}
-.pad.dpad .center{background:linear-gradient(145deg,#eeeaf2,#d3d1dc);color:#282431;box-shadow:0 6px 18px #0004,inset 0 1px 2px #fff9}
-.pad.dpad .edge{color:#ffffffd0}
-.ripple{position:absolute;width:64px;height:64px;margin:-32px 0 0 -32px;border-radius:50%;background:#ffffff2e;opacity:0;pointer-events:none}
-.ripple.go{animation:ripple .38s ease-out}
-@keyframes ripple{from{opacity:.9;transform:scale(.4)}to{opacity:0;transform:scale(1.8)}}
-.pad-hint{margin:10px 0 0;font-size:12px;color:#8e889a;text-align:center;letter-spacing:.02em}
-
-/* Dock: frequent buttons live in the bottom third, closest to the thumb. */
-.dock{flex:none;display:flex;flex-direction:column;gap:12px}
-.row{display:flex;gap:10px}
-.key{flex:1;min-height:68px;border-radius:22px;background:var(--glass);border:1px solid var(--rim);display:flex;flex-direction:column;align-items:center;justify-content:center;gap:6px}
-.key span{font-size:11px;color:var(--soft);letter-spacing:.02em}
-.key.slim{flex:0 0 64px;min-height:60px;border-radius:20px}
-.volume{flex:1;display:flex;align-items:stretch;border-radius:22px;background:var(--glass);border:1px solid var(--rim);overflow:hidden}
-.volume button{flex:1;min-height:60px;display:grid;place-items:center}
-.volume .mute{flex:.8;border-inline:1px solid #ffffff12;color:var(--soft)}
-.volume .mute svg{width:20px;height:20px}
-#feedback{flex:none;min-height:16px;margin:8px 4px 0;font-size:12px;line-height:1.4;color:#f0c7bb;text-align:center}
-
-/* Bottom sheets */
-.scrim{position:fixed;inset:0;background:#0009;backdrop-filter:blur(6px);-webkit-backdrop-filter:blur(6px);animation:fade .2s ease}
-.sheet{position:fixed;left:0;right:0;bottom:var(--kb,0px);transition:bottom .18s ease;margin:0 auto;max-width:460px;max-height:calc(var(--vvh,100%) - 24px);overflow:auto;overscroll-behavior:contain;touch-action:pan-y;background:linear-gradient(170deg,#2a2b35f7,#1b1c24fa);border:1px solid #ffffff1c;border-bottom:0;border-radius:28px 28px 0 0;padding:10px 22px calc(22px + env(safe-area-inset-bottom));box-shadow:0 -20px 50px #0008;animation:rise .26s cubic-bezier(.2,.8,.2,1)}
-@keyframes rise{from{transform:translateY(40px);opacity:0}to{transform:none;opacity:1}}
-@keyframes fade{from{opacity:0}}
-.grab{width:38px;height:5px;border-radius:3px;background:#ffffff33;margin:0 auto 16px}
-.sheet h2{font-size:21px;font-weight:550;margin:0 0 8px}
-.sheet p{font-size:14px;line-height:1.55;color:#bbb5c6;margin:0 0 16px}
-.sheet .label{font-size:11px;letter-spacing:.14em;text-transform:uppercase;color:#958fa0;margin:18px 0 8px}
-.sheet-heading{display:flex;align-items:center;justify-content:space-between}
-form{display:flex;flex-direction:column;gap:12px}
-input,textarea{background:#101218;border:1px solid #ffffff1f;border-radius:16px;padding:15px;user-select:text;-webkit-user-select:text;touch-action:auto}
-#pin{font-size:28px;letter-spacing:.4em;text-align:center}
-textarea{resize:none;font-size:17px;line-height:1.4;min-height:84px}
-.primary{background:#ece8f2;color:#25212c;border-radius:16px;min-height:52px;padding:0 20px;font-size:15px;font-weight:600}
-.ghost{background:#ffffff0f;border:1px solid #ffffff1a;border-radius:16px;min-height:48px;padding:0 16px;font-size:14px}
-.wide{width:100%;margin-top:10px}
-.text-actions{display:flex;gap:8px}
-.text-actions>.ghost{flex:1}
-.text-actions>.primary{flex:1.3}
-.segmented{display:flex;padding:4px;border-radius:16px;background:#0e1016;border:1px solid #ffffff14}
-.segmented button{flex:1;min-height:42px;border-radius:12px;font-size:14px;color:var(--soft)}
-.segmented button[aria-checked="true"]{background:#ece8f2;color:#25212c;font-weight:600}
-.haptic{position:fixed;left:-100px;top:-100px;opacity:0;pointer-events:none}
-[hidden]{display:none!important}
+.symbols{display:none}
 .sr-only{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
-@media (max-height:620px){.key{min-height:56px}.key span{display:none}.pad-hint{display:none}.volume button,.key.slim{min-height:52px}}
-@media (prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
+.haptic{position:fixed;left:-100px;top:-100px;opacity:0;pointer-events:none}
 
-/* Liquid glass material layer. Changes surfaces only: no sizes, positions or markup. */
-:root{
-  --lg-fill:linear-gradient(155deg,rgba(255,255,255,.13),rgba(255,255,255,.04) 48%,rgba(255,255,255,.08));
-  --lg-blur:blur(24px) saturate(150%) brightness(1.08);
-  --lg-shadow:inset 0 1px 1px rgba(255,255,255,.32),inset 0 -1px 1px rgba(255,255,255,.06),inset 0 0 24px rgba(255,255,255,.035),0 14px 34px rgba(0,0,0,.34),0 2px 6px rgba(0,0,0,.18);
-  --lg-rim:linear-gradient(140deg,rgba(255,255,255,.75),rgba(255,255,255,.14) 28%,rgba(255,255,255,.05) 60%,rgba(255,255,255,.42));
-}
+/* ── Main screen ── */
+main{height:100%;max-width:460px;margin:auto;display:flex;flex-direction:column;
+  padding:calc(12px + env(safe-area-inset-top)) max(var(--side),env(safe-area-inset-right)) calc(16px + env(safe-area-inset-bottom)) max(var(--side),env(safe-area-inset-left))}
+header{flex:none;display:flex;align-items:center;justify-content:space-between}
+h1{font-size:20px;line-height:24px;font-weight:650;letter-spacing:-.01em}
+.status{display:flex;align-items:center;gap:7px;margin-top:2px;font-size:14px;line-height:18px;color:var(--muted)}
+#dot{width:8px;height:8px;border-radius:50%;background:var(--wait)}
+.status.connected #dot{background:var(--good)}
+.status.lost #dot{background:var(--bad)}
+.icon-button{flex:none;width:48px;height:48px;border-radius:50%;display:grid;place-items:center;color:var(--muted)}
+header .icon-button{margin-right:-11px}
+.icon-button.plate{width:40px;height:40px;background:var(--raised);color:var(--text)}
+.icon-button.plate svg{width:20px;height:20px;stroke-width:2.2}
+.icon-button:active{background:var(--press);color:var(--text)}
 
-/* Ambient light field behind the glass so the blur has colour to bend. */
-body{background:#05060a}
-body::before,body::after{content:"";position:fixed;inset:-30%;z-index:-1;pointer-events:none}
-body::before{
-  background:
-    radial-gradient(34% 26% at 70% 12%,#4a5bd6 0%,transparent 70%),
-    radial-gradient(30% 24% at 10% 48%,#9c3a78 0%,transparent 72%),
-    radial-gradient(34% 26% at 82% 70%,#1a7f88 0%,transparent 70%),
-    radial-gradient(24% 18% at 24% 88%,#e0884a 0%,transparent 70%);
-  filter:blur(60px);opacity:.24;
-  animation:lgDrift 38s ease-in-out infinite alternate}
-body::after{background:radial-gradient(120% 80% at 50% 0%,transparent 40%,rgba(5,6,10,.55));}
-@keyframes lgDrift{to{transform:translate3d(-6%,4%,0) rotate(8deg) scale(1.06)}}
+.notice{flex:none;display:flex;align-items:center;justify-content:space-between;gap:16px;margin-top:12px;padding:14px 16px;border-radius:var(--r-key);background:var(--plate)}
+.notice h2{font-size:16px;line-height:21px;font-weight:600}
+.notice p{margin-top:2px;font-size:14px;line-height:19px;color:var(--muted);text-wrap:balance}
+.notice .primary{flex:none;min-height:48px;padding:0 22px}
 
-/* Shared glass surfaces */
-.pad,.key,.volume,.round,.sheet,.segmented,.ghost,.step-icon,input,textarea{
-  background:var(--lg-fill);
-  -webkit-backdrop-filter:var(--lg-blur);backdrop-filter:var(--lg-blur);
-  border:1px solid transparent;box-shadow:var(--lg-shadow)}
-.pad,.key,.volume,.round,.segmented,.ghost,.step-icon,input,textarea{position:relative}
-/* Specular rim: bright top-left and bottom-right edges, like light caught in thick glass. */
-.pad::after,.key::after,.volume::after,.round::after,.sheet::after,.segmented::after,.ghost::after,.center::after{
-  content:"";position:absolute;inset:-1px;border-radius:inherit;padding:1px;pointer-events:none;
-  background:var(--lg-rim);
-  -webkit-mask:linear-gradient(#000 0 0) content-box,linear-gradient(#000 0 0);-webkit-mask-composite:xor;
-  mask:linear-gradient(#000 0 0) content-box exclude,linear-gradient(#000 0 0)}
-/* Soft top sheen inside each surface */
-.pad::before,.key::before,.volume::before,.round::before{
-  content:"";position:absolute;inset:0;border-radius:inherit;pointer-events:none;
-  background:radial-gradient(120% 60% at 30% -10%,rgba(255,255,255,.16),transparent 55%)}
+/* Nothing works until the TV answers, so every control steps back together. */
+.pad,.dock{transition:opacity .2s ease}
+main:not(.ready) .pad,main:not(.ready) .dock{opacity:.35}
+main:not(.ready) .pad-hint{visibility:hidden}
 
-.round{border-radius:50%}
-.pad{border-radius:38px}
+/* D-pad: a ring split in four, around OK. app.js zoneAt() matches these shapes. */
+.pad-wrap{flex:1;min-height:0;margin:16px 0;display:flex;flex-direction:column;align-items:center;justify-content:center}
+.pad{position:relative;flex:none;width:var(--pad-size,300px);aspect-ratio:1/1;touch-action:none;outline:none;cursor:pointer}
+.ring{position:absolute;inset:0;border-radius:50%;overflow:hidden;background:var(--plate)}
+.edge{position:absolute;inset:0;transition:background-color .16s ease}
+.edge.up{clip-path:polygon(0 0,100% 0,50% 50%)}
+.edge.right{clip-path:polygon(100% 0,100% 100%,50% 50%)}
+.edge.down{clip-path:polygon(0 100%,100% 100%,50% 50%)}
+.edge.left{clip-path:polygon(0 0,0 100%,50% 50%)}
+.edge.lit{background:var(--press);transition:none}
+.edge svg{position:absolute;width:32px;height:32px;margin:-16px;stroke-width:2.2}
+.edge.up svg{left:50%;top:14%}
+.edge.down svg{left:50%;top:86%;transform:rotate(180deg)}
+.edge.left svg{left:14%;top:50%;transform:rotate(-90deg)}
+.edge.right svg{left:86%;top:50%;transform:rotate(90deg)}
+.center{position:absolute;left:31%;top:31%;width:38%;height:38%;border-radius:50%;display:grid;place-items:center;background:var(--text);color:var(--ink);box-shadow:0 0 0 8px var(--bg);font-size:20px;font-weight:650;transition:background-color .16s ease,transform .1s ease}
+.center.lit{background:#b9b8c0;transform:scale(.94);transition:none}
+.pad-hint{margin-top:14px;font-size:13px;line-height:18px;color:var(--muted)}
 
-/* OK becomes a lens: brighter rim, deeper centre, subtle refraction ring. */
-.center{position:absolute;background:radial-gradient(circle at 50% 30%,rgba(255,255,255,.16),rgba(255,255,255,.03) 62%,rgba(255,255,255,.08));
-  border:1px solid transparent;color:#fff;
-  box-shadow:inset 0 1px 1px rgba(255,255,255,.4),inset 0 -6px 14px rgba(0,0,0,.18),0 10px 26px rgba(0,0,0,.3)}
-.center.lit{background:rgba(255,255,255,.92);color:#1b1a22}
-.edge{color:rgba(255,255,255,.5)}
+/* Dock: three keys, a quieter row under them, and a tall volume rocker that
+   the thumb can tell apart by shape and place. */
+.dock{flex:none;display:grid;gap:var(--gap);grid-template-columns:repeat(4,1fr);grid-template-rows:var(--key-h) var(--minor-h) 60px;
+  grid-template-areas:"back home play volume" "rewind forward mute volume" "type type type type"}
+.back{grid-area:back}.home{grid-area:home}.play{grid-area:play}
+.rewind{grid-area:rewind}.forward{grid-area:forward}.mute{grid-area:mute}
+.key{border-radius:var(--r-key);background:var(--raised);display:flex;flex-direction:column;align-items:center;justify-content:center;gap:6px}
+.key span{font-size:13px;line-height:16px;font-weight:500}
+.key.minor{background:var(--plate);color:#c9c8d0}
+.key.pressed,.volume button.pressed,.key:active:not(:disabled),.volume button:active:not(:disabled){background:var(--press);color:var(--text);transition:none}
+.key.pressed{transform:scale(.96)}
+.volume{grid-area:volume;position:relative;display:flex;flex-direction:column;border-radius:40px;overflow:hidden;background:var(--plate)}
+.volume button{flex:1;position:relative;display:grid;place-items:center}
+.volume-label{flex:none;text-align:center;font-size:13px;line-height:20px;font-weight:500;color:var(--muted);pointer-events:none}
+/* Each half also takes the taps that land on its side of the label. */
+.volume button::after{content:"";position:absolute;left:0;right:0;height:10px}
+.volume button:first-child::after{top:100%}
+.volume button:last-child::after{bottom:100%}
+.type-bar{grid-area:type;margin-top:4px;display:flex;align-items:center;gap:12px;padding:0 18px;border-radius:var(--r-field);box-shadow:inset 0 0 0 1.5px #34353c;color:var(--muted);font-size:16px;text-align:left}
+.type-bar svg{width:24px;height:24px}
+.type-bar:active:not(:disabled){background:var(--plate);color:var(--text)}
 
-/* Touch: a light bloom instead of a flat grey ripple */
-.ripple{background:radial-gradient(circle,rgba(255,255,255,.55),rgba(255,255,255,0) 68%)}
+/* ── Buttons on sheets ── */
+.primary,.secondary,.quiet{display:flex;align-items:center;justify-content:center;gap:8px;min-height:52px;padding:0 20px;border-radius:var(--r-field);font-size:16px;font-weight:600}
+.primary{background:var(--text);color:var(--ink)}
+.primary:active{background:#b9b8c0}
+.primary:disabled{background:var(--raised);color:var(--muted)}
+.secondary{background:var(--raised);font-weight:500}
+.secondary:disabled{color:var(--muted)}
+.secondary.pressed,.secondary:active:not(:disabled){background:var(--press);transition:none}
+.quiet{color:var(--muted);font-weight:500}
+.quiet:active{color:var(--text)}
+.primary svg,.secondary svg{width:22px;height:22px}
+.stack{display:flex;flex-direction:column;gap:8px}
 
-/* Press: glass flexes slightly and catches more light */
-.key,.round,.volume button{transition:transform .22s cubic-bezier(.3,1.6,.5,1),filter .18s,background-color .18s}
-.round:active,.key:active:not(:disabled),.key.pressed{transform:scale(.94);filter:brightness(1.35);background-color:rgba(255,255,255,.08)}
-.volume button:active:not(:disabled),.volume button.pressed{background-color:rgba(255,255,255,.12)}
-.volume .mute{border-inline:1px solid rgba(255,255,255,.10)}
-.key span{color:rgba(255,255,255,.78)}
+/* ── Bottom sheets ── */
+.scrim{position:fixed;inset:0;background:rgba(0,0,0,.62);animation:fade .18s ease}
+.sheet{position:fixed;left:0;right:0;bottom:var(--kb,0px);margin:0 auto;max-width:460px;max-height:calc(var(--vvh,100%) - 24px);overflow:hidden auto;overscroll-behavior:contain;touch-action:pan-y;scrollbar-width:none;
+  background:var(--plate);border-radius:var(--r-sheet) var(--r-sheet) 0 0;padding:24px var(--side) calc(20px + env(safe-area-inset-bottom));
+  transition:bottom .18s ease;animation:rise .24s cubic-bezier(.2,.8,.2,1);
+  box-shadow:0 160px 0 var(--plate)}   /* solid fill behind the phone keyboard's rounded corners */
+.sheet::-webkit-scrollbar{display:none}
+@keyframes rise{from{transform:translateY(48px);opacity:0}}
+@keyframes fade{from{opacity:0}}
+.sheet h2{font-size:22px;line-height:28px;font-weight:650;letter-spacing:-.01em}
+.sheet p{font-size:15px;line-height:21px;color:var(--muted)}
+.sheet>h2+p,.sheet-heading+p{margin:6px 0 20px}
+.sheet-heading{display:flex;align-items:center;justify-content:space-between;gap:12px;min-height:40px}
+.sheet-heading+.list{margin-top:16px}
+form{display:flex;flex-direction:column;gap:12px}
+.pin input,textarea{user-select:text;-webkit-user-select:text;touch-action:auto;outline:none;border:0;border-radius:var(--r-field);background:var(--bg)}
+textarea{display:block;width:100%;min-height:88px;padding:14px 16px;resize:none;font-size:17px;line-height:24px;scrollbar-width:none}
+textarea::placeholder{color:#8b8b95}
+textarea:focus{box-shadow:inset 0 0 0 1.5px #6b6c76}
+.text-actions{display:grid;grid-template-columns:1fr 1fr 1.2fr;gap:8px}
+.text-actions button{padding:0 8px}
 
-/* Status dot glows like an LED behind glass */
-.connected #dot{box-shadow:0 0 0 3px rgba(127,220,162,.18),0 0 16px rgba(127,220,162,.8)}
+/* One real input holds the code; the cells drawn over it show the digits. */
+.pin{position:relative;height:62px;margin-bottom:4px}
+.pin input{position:absolute;inset:0;width:100%;height:100%;padding:0;font-size:24px;color:transparent;background:transparent;caret-color:transparent}
+.pin input::selection{background:transparent}
+.pin-cells{position:absolute;inset:0;display:grid;grid-template-columns:repeat(6,1fr);gap:8px;pointer-events:none}
+.pin-cells span{display:grid;place-items:center;border-radius:14px;background:var(--bg);font-size:26px;font-weight:600;font-variant-numeric:tabular-nums}
+.pin input:focus+.pin-cells .next{box-shadow:inset 0 0 0 2px var(--text)}
 
-/* Sheets become frosted glass over the remote instead of a solid panel */
-.scrim{background:rgba(4,5,9,.35);-webkit-backdrop-filter:blur(3px);backdrop-filter:blur(3px)}
-.sheet{background:linear-gradient(170deg,rgba(40,42,54,.55),rgba(22,23,30,.62));
-  -webkit-backdrop-filter:blur(34px) saturate(180%);backdrop-filter:blur(34px) saturate(180%);
-  box-shadow:inset 0 1px 1px rgba(255,255,255,.28),0 -20px 50px rgba(0,0,0,.45)}
-.primary{background:rgba(255,255,255,.92);box-shadow:inset 0 1px 0 #fff,0 8px 20px rgba(0,0,0,.25)}
-.segmented button[aria-checked="true"]{background:rgba(255,255,255,.9);box-shadow:0 4px 12px rgba(0,0,0,.25)}
-input,textarea{background:rgba(0,0,0,.22)}
+.list{border-radius:20px;background:var(--raised);overflow:hidden}
+.list-row{display:flex;align-items:center;gap:10px;width:100%;min-height:58px;padding:0 16px;font-size:16px;text-align:left}
+.list-row+.list-row{box-shadow:inset 0 1px 0 #3a3b42}
+.list-row:active{background:var(--press)}
+.list-row:focus-visible{outline-offset:-3px;border-radius:20px}
+.list-row>span:first-child{flex:1}
+.list-row svg{width:18px;height:18px;color:var(--muted);margin-right:-2px}
+.value{color:var(--muted);font-size:15px}
+.switch{flex:none;width:52px;height:32px;border-radius:16px;padding:3px;background:#55565f;transition:background-color .16s ease}
+.switch::before{content:"";display:block;width:26px;height:26px;border-radius:50%;background:#fff;transition:transform .16s ease}
+[aria-checked="true"]>.switch{background:#2f9e60}
+[aria-checked="true"]>.switch::before{transform:translateX(20px)}
 
-@media (prefers-reduced-transparency:reduce){
-  .pad,.key,.volume,.round,.sheet{-webkit-backdrop-filter:none;backdrop-filter:none;background:#22232c}
-  body::before{display:none}}
-@media (prefers-reduced-motion:reduce){body::before{animation:none}}
+.steps{list-style:none;counter-reset:step;margin:0 0 24px;padding:0;display:flex;flex-direction:column;gap:16px}
+.steps li{counter-increment:step;display:grid;grid-template-columns:30px 1fr;gap:14px;align-items:start}
+.steps li::before{content:counter(step);display:grid;place-items:center;height:30px;border-radius:50%;background:var(--raised);font-size:15px;font-weight:600}
+.steps p{padding-top:4px;font-size:16px;line-height:22px;color:var(--muted)}
+.steps b{color:var(--text);font-weight:600;white-space:nowrap}
+
+/* Short messages, above sheets and the phone keyboard. */
+.toast{position:fixed;z-index:2;top:calc(12px + env(safe-area-inset-top));left:var(--side);right:var(--side);margin:0 auto;width:fit-content;max-width:420px;border-radius:var(--r-field);font-size:15px;line-height:20px;text-align:center;text-wrap:balance;pointer-events:none}
+.toast:not(:empty){padding:13px 18px;background:#34353c;animation:fade .14s ease}
+
+/* ── Shorter and wider screens ── */
+@media (max-height:720px){.pad-hint{display:none}.pad-wrap{margin:12px 0 16px}}
+@media (max-height:560px){
+  :root{--gap:8px;--key-h:56px;--minor-h:56px}
+  .key span{display:none}
+  .dock{grid-template-rows:var(--key-h) var(--minor-h) 52px}
+  .volume-label{display:none}
+  .volume button::after{display:none}}
+@media (orientation:landscape) and (max-height:500px){
+  main{max-width:840px;display:grid;grid-template:auto auto 1fr/minmax(0,1fr) minmax(0,1.15fr);column-gap:32px}
+  header{grid-area:1/2}
+  .notice{grid-area:2/2;margin:8px 0;padding:10px 14px}
+  .notice h2,main:not(.ready) .type-bar{display:none}
+  main:not(.ready) .dock{grid-template-rows:var(--key-h) var(--minor-h)}
+  .pad-wrap{grid-area:1/1/4/2;margin:0}
+  .dock{grid-area:3/2;align-self:end}}
+@media (prefers-reduced-motion:reduce){*,*::before{animation:none!important;transition:none!important}}
