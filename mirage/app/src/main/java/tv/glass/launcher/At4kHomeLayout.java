@@ -4,6 +4,15 @@ package tv.glass.launcher;
 final class At4kHomeLayout {
     private static final float BOTTOM_PADDING_FRACTION = 0.06f;
     static final int COLUMNS = 6;
+    // Shared Home / All apps geometry in NativeTheme.px() units (1280 wide).
+    /** The one left and right margin: clock, app name, toolbar, headers and
+     *  the first and last tile of a full row all sit on it. */
+    static final float CONTENT_MARGIN = 86f;
+    /** Tray padding around the tiles, equal on all four sides. The tray hangs
+     *  this far outside {@link #CONTENT_MARGIN}, so tiles keep the margin. */
+    static final float TRAY_PADDING = 22f;
+    /** Half of the gap between two tiles. */
+    static final float TILE_SIDE = 13f;
     private static final float COLUMN_GAP_FRACTION = 0.0229f;
     private static final float FAVORITES_PLATE_MARGIN_FRACTION = 0.033f;
     private static final float FAVORITES_PLATE_PADDING_FRACTION = 0.038f;
@@ -55,6 +64,16 @@ final class At4kHomeLayout {
 
     static boolean shouldShowLabel(int focusedIndex, int favoritesCount) {
         return focusedIndex >= Math.max(0, favoritesCount);
+    }
+
+    /** Width of a row of {@code count} tiles, without outer gutters. */
+    static int rowWidthPx(int count, int tileWidthPx, int tileSidePx) {
+        return count <= 0 ? 0 : count * tileWidthPx + (count - 1) * tileSidePx * 2;
+    }
+
+    /** Widest tile that fits {@code columns} of them between the margins. */
+    static int tileWidthPx(int screenWidthPx, int columns, int marginPx, int tileSidePx) {
+        return (screenWidthPx - marginPx * 2 - tileSidePx * 2 * (columns - 1)) / columns;
     }
 
     static int centeredTop(int containerHeightPx, int contentHeightPx) {

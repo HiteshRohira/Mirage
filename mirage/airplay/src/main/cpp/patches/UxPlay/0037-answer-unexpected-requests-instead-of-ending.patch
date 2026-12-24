@@ -1,0 +1,191 @@
+Subject: [PATCH] answer unexpected requests instead of ending
+
+Missing videos, uuids, bodies and headers were used without a look, and an item
+of selectedMediaArray was freed twice. The clock was stopped only when there was
+sound. After upstream 5f22d59d, f0dd27d1 and 2136fd4d.
+
+--- a/lib/http_handlers.h
++++ b/lib/http_handlers.h
+@@ -28,7 +28,11 @@ static void
+         logger_log(raop->logger, LOGGER_ERR, "hls_get_current_video: failed to identify current_playlist");
+         return NULL;
+     }
+-    assert(raop->airplay_video[raop->current_video]);
++    if (!raop->airplay_video[raop->current_video]) {
++        logger_log(raop->logger, LOGGER_ERR, "hls_get_current_video: current_playlist %d is empty",
++                   raop->current_video);
++        return NULL;
++    }
+     return (void *) raop->airplay_video[raop->current_video];
+ }
+ 
+@@ -156,19 +160,24 @@ http_handler_set_property(raop_conn_t *conn,
+                   1: pause   (pause playing)
+                   2: none    (do nothing)             
+ 
+-        reverseEndTime   (only used when rate < 0) time at which reverse playback ends
+-        forwardEndTime   (only used when rate > 0) time at which reverse playback ends
+-        selectedMediaArray contains plist with language choice:
++        reverseEndTime   (only used when rate < 0) time at which reverse playback ends (sent to reset previous values)
++        forwardEndTime   (only used when rate > 0) time at which reverse playback ends (sent to reset previous values)
++        selectedMediaArray contains plist with language choice
++        interstitialEvents   usually sent to reset any previously registered interstitial events (advertisements)
++        isInterestedInDateRange  indicates #EXT-X-DATERANGE (or #EXT-X-PROGRAM-DATE-TIME) tags may occur in Media playlists
++        textMarkupArray configure subtitle positioning and test renderering properties (data is XML-formatted textMarkupArray)
+     */
+ 
+     airplay_video_t *airplay_video = (airplay_video_t *) hls_get_current_video(raop);
+-    assert(airplay_video);
++    if (!airplay_video) {
++        goto post_error;
++    }
+     if (!strcmp(property, "selectedMediaArray")) {
+         /* verify that this request contains a binary plist*/
+         char *header_str = NULL;
+         int request_datalen = 0;
+         http_request_get_header_string(request, &header_str);
+-        bool is_plist = strstr(header_str,"apple-binary-plist");
++        bool is_plist = header_str && strstr(header_str,"apple-binary-plist");
+         free(header_str);
+         if (!is_plist) {
+             logger_log(raop->logger, LOGGER_DEBUG, "POST /setProperty?selectedMediaArray"
+@@ -184,6 +193,7 @@ http_handler_set_property(raop_conn_t *conn,
+         if (!req_value_node || !PLIST_IS_ARRAY(req_value_node)) {	  
+             logger_log(raop->logger, LOGGER_INFO, "POST /setProperty?selectedMediaArray"
+                    " did not provide expected plist from client");
++            plist_free(req_root_node);
+             goto post_error;
+         }
+ 
+@@ -226,10 +236,7 @@ http_handler_set_property(raop_conn_t *conn,
+             }
+             if (language_code && language_name) {
+                 break;
+-            } else {
+-                plist_free (req_value_array_node);
+-                continue;
+-            }
++            }   /* the array still owns this item */
+         }
+         plist_free (req_root_node);
+         if (language_code && language_name) {
+@@ -242,7 +249,10 @@ http_handler_set_property(raop_conn_t *conn,
+         plist_mem_free(language_code);
+     } else if (!strcmp(property, "reverseEndTime") ||
+         !strcmp(property, "forwardEndTime") ||
+-        !strcmp(property, "actionAtItemEnd")) {
++        !strcmp(property, "actionAtItemEnd") ||
++        !strcmp(property, "interstitialEvents") ||
++        !strcmp(property, "textMarkupArray") ||
++        !strcmp(property, "isInterestedInDateRange")) {
+         logger_log(raop->logger, LOGGER_DEBUG, "property %s is known but unhandled", property);
+ 
+         plist_t errResponse = plist_new_dict();
+@@ -281,7 +291,7 @@ http_handler_fpsetup2(raop_conn_t *conn, http_request_t *request, http_response_
+     int req_datalen = 0;
+     const unsigned char *req_data = (unsigned char *) http_request_get_data(request, &req_datalen);
+     logger_log(raop->logger, LOGGER_ERR, "only FairPlay version 0x03 is implemented, version is 0x%2.2x",
+-               req_data[4]);
++               req_data && req_datalen > 4 ? req_data[4] : 0);
+     http_response_init(response, "HTTP/1.1", 421, "Misdirected Request");
+ }
+ 
+@@ -535,7 +545,7 @@ http_handler_action(raop_conn_t *conn, http_request_t *request, http_response_t
+     char *header_str = NULL;
+     http_request_get_header_string(request, &header_str);
+     logger_log(raop->logger, LOGGER_DEBUG, "request header: %s", header_str);
+-    data_is_plist = (strstr(header_str,"apple-binary-plist") != NULL);
++    data_is_plist = (header_str && strstr(header_str,"apple-binary-plist") != NULL);
+     free(header_str);
+     if (!data_is_plist) {
+         logger_log(raop->logger, LOGGER_INFO, "POST /action: did not receive expected plist from client");	
+@@ -583,7 +593,9 @@ http_handler_action(raop_conn_t *conn, http_request_t *request, http_response_t
+         plist_t req_params_item_uuid_node = plist_dict_get_item(req_params_item_node, "uuid");
+         char* remove_uuid = NULL;
+         plist_get_string_val(req_params_item_uuid_node, &remove_uuid);
+-        assert(remove_uuid);
++        if (!remove_uuid) {
++            goto post_action_error;
++        }
+         int id  =  get_playlist_by_uuid(raop, remove_uuid);
+         if (id == raop->current_video) {
+             raop->current_video = -1;
+@@ -946,7 +958,6 @@ http_handler_play(raop_conn_t *conn, http_request_t *request, http_response_t *r
+         }
+         raop->current_video = id;
+         airplay_video = hls_get_current_video(raop);
+-        assert(airplay_video);
+         set_apple_session_id(airplay_video, apple_session_id, strlen(apple_session_id));
+         float resume_pos = get_resume_position_seconds(airplay_video);
+         float start_pos = get_start_position_seconds(airplay_video);
+@@ -990,7 +1001,9 @@ http_handler_play(raop_conn_t *conn, http_request_t *request, http_response_t *r
+     raop->current_video = id;
+     raop->airplay_video[id] = airplay_video_init(raop, raop->port, raop->lang);
+     airplay_video = hls_get_current_video(raop);
+-    assert(airplay_video);
++    if (!airplay_video) {
++        goto play_error;
++    }
+     set_apple_session_id(airplay_video, apple_session_id, strlen(apple_session_id));
+     set_playback_uuid(airplay_video, playback_uuid, strlen(playback_uuid));
+     free(playback_uuid);
+@@ -1108,7 +1121,10 @@ http_handler_hls(raop_conn_t *conn,  http_request_t *request, http_response_t *r
+         return;
+     }
+     airplay_video_t *airplay_video = (airplay_video_t *) hls_get_current_video(raop);
+-    assert(airplay_video);
++    if (!airplay_video) {
++        http_response_init(response, "HTTP/1.1", 404, "Not Found");
++        return;
++    }
+     if (is_hls_master_request(url)){
+         char * master_playlist  = get_master_playlist(airplay_video);
+         if (master_playlist) {
+--- a/lib/raop.c
++++ b/lib/raop.c
+@@ -219,6 +219,7 @@ conn_request(void *ptr, http_request_t *request, http_response_t **response) {
+     const char *url = http_request_get_url(request);
+     const char *protocol = http_request_get_protocol(request);
+ 
++    char *cseq = NULL;
+     if (!method  || !url || !protocol) {
+         return;
+     }
+@@ -236,11 +237,10 @@ conn_request(void *ptr, http_request_t *request, http_response_t **response) {
+                    num_fields, (int) max_field_len, (int) max_value_len);
+         *response = http_response_create();
+         http_response_init(*response, protocol, 431, "Request Header Fields Too Large");
+-        return;
++        goto finish;
+     }
+ 
+     /* handle CSeq header carefully, as it will be included in response: value should be non-negative int */
+-    char *cseq = NULL;
+     char cseq_buf[11] = {0};
+     const char *cseq_req = http_request_get_header(request, "CSeq");
+     if (cseq_req) {
+@@ -323,10 +323,13 @@ conn_request(void *ptr, http_request_t *request, http_response_t **response) {
+                     logger_log(raop->logger, LOGGER_DEBUG, "New AirPlay connection: stopping RAOP audio"
+                                " service on RAOP connection %p", raop_conn);
+                     raop_rtp_stop(raop_rtp);
++                    if (raop->callbacks.audio_stop_coverart_rendering) {
++                        raop->callbacks.audio_stop_coverart_rendering(raop->callbacks.cls);
++                    }
+                 }
+ 
+                 raop_ntp_t *raop_ntp = raop_conn->raop_ntp;
+-                if (raop_rtp) {
++                if (raop_ntp) {
+                     logger_log(raop->logger, LOGGER_DEBUG, "New AirPlay connection: stopping NTP time"
+                                " service on RAOP connection %p", raop_conn);
+                     raop_ntp_stop(raop_ntp);
+@@ -408,9 +411,6 @@ conn_request(void *ptr, http_request_t *request, http_response_t **response) {
+         free(header_str);
+     }
+     
+-    if (client_session_id) {
+-        assert(!strcmp(client_session_id, conn->client_session_id));
+-    }
+ 
+     logger_log(raop->logger, LOGGER_DEBUG, "Handling request %s with URL %s", method, url);
+     raop_handler_t handler = NULL;

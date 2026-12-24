@@ -37,8 +37,8 @@ class MirrorFrameQueue @JvmOverloads constructor(
     fun add(data: ByteArray, ptsUs: Long, nowNs: Long, isH265: Boolean) = add(data, data.size, ptsUs, nowNs, isH265)
 
     fun add(data: ByteArray, length: Int, ptsUs: Long, nowNs: Long, isH265: Boolean) {
-        val idr = isIdr(data, length, isH265)
-        frames.addLast(Frame(data, length, ptsUs, nowNs, idr, idr || isReference(data, length, isH265)))
+        val slice = firstSlice(data, length, isH265)
+        frames.addLast(Frame(data, length, ptsUs, nowNs, isIdr(slice, isH265), isReference(slice, isH265)))
         bytes += length
         if (overloaded(nowNs)) shed(nowNs)
     }
@@ -82,29 +82,32 @@ class MirrorFrameQueue @JvmOverloads constructor(
          *  to it). A parameter set alone is not a decodable start point. */
         @JvmStatic fun isIdr(data: ByteArray, isH265: Boolean): Boolean = isIdr(data, data.size, isH265)
 
-        @JvmStatic fun isIdr(data: ByteArray, length: Int, isH265: Boolean): Boolean {
-            var found = false
-            forEachNal(data, length) { header ->
-                found = if (isH265) ((header shr 1) and 0x3F) in 16..21 else (header and 0x1F) == 5
-                !found
-            }
-            return found
-        }
+        @JvmStatic fun isIdr(data: ByteArray, length: Int, isH265: Boolean): Boolean =
+            isIdr(firstSlice(data, length, isH265), isH265)
+
+        private fun isIdr(slice: Int, isH265: Boolean): Boolean =
+            if (isH265) ((slice shr 1) and 0x3F) in 16..21 && slice >= 0 else slice >= 0 && (slice and 0x1F) == 5
 
         /** False only for an H.264 picture whose slices all have nal_ref_idc 0.
          *  HEVC is treated as always referenced. */
         @JvmStatic fun isReference(data: ByteArray, isH265: Boolean): Boolean = isReference(data, data.size, isH265)
 
-        @JvmStatic fun isReference(data: ByteArray, length: Int, isH265: Boolean): Boolean {
-            if (isH265) return true
-            var slices = 0
-            var referenced = false
+        @JvmStatic fun isReference(data: ByteArray, length: Int, isH265: Boolean): Boolean =
+            isReference(firstSlice(data, length, isH265), isH265)
+
+        private fun isReference(slice: Int, isH265: Boolean): Boolean =
+            isH265 || slice < 0 || (slice shr 5) and 0x3 != 0
+
+        /** Header of the first picture slice, or -1. Every slice of a picture is
+         *  of the same kind, so the rest of the frame, which is nearly all of
+         *  it, need not be searched. */
+        private fun firstSlice(data: ByteArray, length: Int, isH265: Boolean): Int {
+            var slice = -1
             forEachNal(data, length) { header ->
-                val type = header and 0x1F
-                if (type in 1..5) { slices++; if ((header shr 5) and 0x3 != 0) referenced = true }
-                !referenced
+                if (if (isH265) ((header shr 1) and 0x3F) < 32 else (header and 0x1F) in 1..5) slice = header
+                slice < 0
             }
-            return referenced || slices == 0
+            return slice
         }
 
         /** Calls [visit] with each NAL header byte after a 4-byte start code while it returns true. */

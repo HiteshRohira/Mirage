@@ -1,0 +1,107 @@
+Subject: [PATCH] play the video that was asked for
+
+A sender that gives no uuid was matched by session, so its second video
+replayed the first. And a new sender's reverse channel was refused while the
+one of a sender that had vanished was still open (up to 90 s), which left the
+new video loading forever.
+
+--- a/lib/http_handlers.h
++++ b/lib/http_handlers.h
+@@ -476,6 +476,16 @@
+     logger_log(raop->logger, LOGGER_INFO, "client requested reverse connection: %s; purpose: %s  \"%s\"",
+                connection, upgrade, purpose);
+ 
++    /* Glass: another session's channel belongs to a video that is over */
++    for (int i = 1; ; i++) {
++        raop_conn_t *other = (raop_conn_t *) httpd_get_connection_by_type(raop->httpd, CONNECTION_TYPE_PTTH, i);
++        if (!other) break;
++        if (other == conn || !conn->client_session_id || !other->client_session_id ||
++            !strcmp(other->client_session_id, conn->client_session_id)) continue;
++        logger_log(raop->logger, LOGGER_INFO, "closing the reverse connection of a previous session");
++        httpd_remove_connection_of(raop->httpd, (void *) other);
++        i--;  /* it no longer counts */
++    }
+     httpd_set_connection_type(raop->httpd, (void *) conn, CONNECTION_TYPE_PTTH);
+     int type_PTTH = httpd_count_connection_type(raop->httpd, CONNECTION_TYPE_PTTH);
+ 
+@@ -903,6 +913,7 @@
+         goto play_error;
+     }
+ 
++    bool has_uuid = playback_uuid != NULL;
+     if (!playback_uuid) {
+         playback_uuid = strdup(apple_session_id);
+     }
+@@ -919,7 +930,8 @@
+ 
+     id = get_playlist_by_uuid(raop, playback_uuid);
+ 
+-    if (id >= 0 && !get_playback_location(raop->airplay_video[id])) {
++    /* without a uuid only the session matched, which says nothing about the video */
++    if (id >= 0 && (!has_uuid || !get_playback_location(raop->airplay_video[id]))) {
+         raop_destroy_airplay_video(raop, id);
+         id = -1;
+     }
+@@ -942,6 +954,7 @@
+         raop->callbacks.on_video_play(raop->callbacks.cls,
+                                       get_playback_location(airplay_video),
+                                       resume_pos > start_pos ? resume_pos : start_pos);
++        raop->video_play_conn = (void *) conn;
+         return;
+     }
+     
+--- a/lib/httpd.h
++++ b/lib/httpd.h
+@@ -40,6 +40,8 @@
+ bool httpd_nohold(httpd_t *httpd);
+ void httpd_remove_known_connections(httpd_t *httpd);
+ void httpd_remove_connections_by_type(httpd_t *httpd, connection_type_t type);
++/* Worker-thread only. Closes one connection before the next select(). */
++void httpd_remove_connection_of(httpd_t *httpd, void *user_data);
+ 
+ int httpd_set_connection_type (httpd_t *http, void *user_data, connection_type_t type);
+ int httpd_count_connection_type (httpd_t *http, connection_type_t type);
+--- a/lib/httpd.c
++++ b/lib/httpd.c
+@@ -118,7 +118,7 @@
+     int count = 0;
+     for (int i = 0; i < httpd->max_connections; i++) {
+         http_connection_t *connection = &httpd->connections[i];
+-        if (!connection->connected) {
++        if (!connection->connected || connection->pending_remove) {
+             continue;
+         }
+         if (connection->type == type) {
+@@ -133,7 +133,7 @@
+     int count = 0;
+     for (int i = 0; i < httpd->max_connections; i++) {
+         http_connection_t *connection = &httpd->connections[i];
+-        if (!connection->connected) {
++        if (!connection->connected || connection->pending_remove) {
+             continue;
+         }
+         if (connection->type == type) {
+@@ -151,7 +151,7 @@
+     int count = 0;
+     for (int i = 0; i < httpd->max_connections; i++) {
+         http_connection_t *connection = &httpd->connections[i];
+-        if (!connection->connected) {
++        if (!connection->connected || connection->pending_remove) {
+             continue;
+         }
+         if (connection->type == type) {
+@@ -425,6 +425,14 @@
+             continue;
+         }
+         connection->pending_remove = 1;
++    }
++}
++
++void
++httpd_remove_connection_of(httpd_t *httpd, void *user_data) {
++    for (int i = 0; i < httpd->max_connections; i++) {
++        http_connection_t *connection = &httpd->connections[i];
++        if (connection->connected && connection->user_data == user_data) connection->pending_remove = 1;
+     }
+ }
+ 

@@ -56,6 +56,34 @@ public class AirPlayRecoveryTest {
             }
         } finally { r.release();surface.release();texture.release(); }
     }
+    /** The player can open after decoding began, on a slow TV or after Back. */
+    @Test public void decodesOnTheScreenAfterASessionWithoutOne()throws Exception {
+        VideoRenderer r=new VideoRenderer(getInstrumentation().getTargetContext());
+        SurfaceTexture texture=new SurfaceTexture(false);
+        Surface surface=new Surface(texture);
+        byte[] data=Base64.getDecoder().decode(FRAME336);
+        try {
+            r.setScheduledOutputBufferRelease(false);
+            r.selectDecoders(720,1280,30,false);
+            r.setResolution(336,720);
+            for(int session=0;session<3;session++) {
+                long before=outputs(r);
+                r.startSession();
+                if(session>0)r.setSurface(surface); // before the first keyframe
+                SystemClock.sleep(100);
+                r.feedFrame(data.clone(),System.nanoTime(),false);
+                awaitOutput(r,session==0?before:0);
+                if(session==0) {
+                    assertFalse("no screen yet",(Boolean)field(r,"direct"));
+                    r.setSurface(surface); // the player opens late
+                }
+                assertTrue("session "+session+" draws on the screen",(Boolean)field(r,"direct"));
+                r.clearSurface(surface); // Back
+                assertFalse((Boolean)field(r,"direct"));
+                r.stopSession();
+            }
+        } finally { r.release();surface.release();texture.release(); }
+    }
     @Test public void stoppedSessionCannotStartDecoderAfterSurfaceWait()throws Exception {
         VideoRenderer r=new VideoRenderer(getInstrumentation().getTargetContext());
         AtomicReference<Throwable> error=new AtomicReference<>();

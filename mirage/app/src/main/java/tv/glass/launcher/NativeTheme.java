@@ -4,7 +4,6 @@ import android.content.Context;
 import android.graphics.Canvas;
 import android.graphics.Paint;
 import android.graphics.Typeface;
-import android.graphics.drawable.GradientDrawable;
 import android.view.Gravity;
 import android.view.View;
 import android.view.animation.DecelerateInterpolator;
@@ -12,21 +11,62 @@ import android.widget.FrameLayout;
 
 /** Shared, allocation-light material and type for the ambient launcher. */
 final class NativeTheme {
+    /** Type ramp in {@link #px} units (1280-wide screen; x1.5 at 1080p).
+     *  Nothing on a TV goes below {@link #CAPTION}: it is read from a sofa. */
+    static final float DISPLAY = 40, TITLE = 26, ROW = 18, BODY = 16, CAPTION = 14;
+    /** Text on glass, then on the solid selected row. */
+    static final int TEXT = 0xFFF6F5F8, TEXT_DIM = 0xB3F6F5F8;
+    static final int ON_SELECTED = 0xFF15151A, ON_SELECTED_DIM = 0xFF5B5A63;
+    /** One status vocabulary for every dot, badge and toggle. */
+    static final int OK = 0xFF5FD08F, BUSY = 0xFFF2C46B, ERROR = 0xFFFF7A6E, ACTIVE = 0xFF7DB4FF, OFF = 0x66FFFFFF;
+    /** Corner radii: the sheet itself, and every tile, card and row on it. */
+    static final float R_SHEET = 30, R_ROW = 18;
+
     private static Typeface light, regular, medium;
     static synchronized void init(Context context) {
         if (regular != null) return;
         try {
+            if (android.os.Build.VERSION.SDK_INT >= 29) { buildFonts(context); return; }
             light = new Typeface.Builder(context.getAssets(), "fonts/outfit.ttf")
                     .setFontVariationSettings("'wght' 300").setWeight(300).build();
             regular = new Typeface.Builder(context.getAssets(), "fonts/outfit.ttf")
                     .setFontVariationSettings("'wght' 400").setWeight(400).build();
             medium = new Typeface.Builder(context.getAssets(), "fonts/outfit.ttf")
                     .setFontVariationSettings("'wght' 500").setWeight(500).build();
-        } catch (RuntimeException ignored) {
+        } catch (RuntimeException | java.io.IOException ignored) {
             light = Typeface.create("sans-serif-light", Typeface.NORMAL);
             regular = Typeface.create("sans-serif", Typeface.NORMAL);
             medium = Typeface.create("sans-serif-medium", Typeface.NORMAL);
         }
+    }
+    /** One family with the three weights: each separate typeface would read the
+     *  file and go through all of the system's fonts again. */
+    @android.annotation.TargetApi(29)
+    private static void buildFonts(Context context) throws java.io.IOException {
+        java.nio.ByteBuffer file;
+        try (java.io.InputStream in = context.getAssets().open("fonts/outfit.ttf")) {
+            byte[] chunk = new byte[16384];
+            file = java.nio.ByteBuffer.allocateDirect(in.available());   // an asset: all of it
+            for (int n; file.hasRemaining() && (n = in.read(chunk, 0, Math.min(chunk.length, file.remaining()))) > 0; )
+                file.put(chunk, 0, n);
+            file.flip();
+        }
+        android.graphics.fonts.FontFamily.Builder family = null;
+        for (int weight = 300; weight <= 500; weight += 100) {
+            android.graphics.fonts.Font font = new android.graphics.fonts.Font.Builder(file)
+                    .setFontVariationSettings("'wght' " + weight).setWeight(weight).build();
+            if (family == null) family = new android.graphics.fonts.FontFamily.Builder(font);
+            else family.addFont(font);
+        }
+        light = new Typeface.CustomFallbackBuilder(family.build())
+                .setStyle(new android.graphics.fonts.FontStyle(300,
+                        android.graphics.fonts.FontStyle.FONT_SLANT_UPRIGHT)).build();
+        medium = Typeface.create(light, 500, false);
+        regular = Typeface.create(light, 400, false);
+    }
+    /** Has the fonts ready by the time the first text asks for them. */
+    static void initSoon(Context context) {
+        if (regular == null) new Thread(() -> init(context), "fonts").start();
     }
     static Typeface light() { return light != null ? light : Typeface.DEFAULT; }
     static Typeface regular() { return regular != null ? regular : Typeface.DEFAULT; }
@@ -82,10 +122,13 @@ final class NativeTheme {
     /** The shared right-edge glass sheet used by Control Center and Bluetooth. */
     static FrameLayout sheet(Context c) {
         FrameLayout card = new FrameLayout(c);
-        card.setBackground(glass(c, 30, true));
-        card.setElevation(px(c, 18));
-        card.setClipToOutline(true);
+        sheetSurface(card);
         return card;
+    }
+    static void sheetSurface(View card) {
+        card.setBackground(glass(card.getContext(), R_SHEET, true));
+        card.setElevation(px(card.getContext(), 18));
+        card.setClipToOutline(true);
     }
     static FrameLayout.LayoutParams sheetParams(Context c) {
         FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(px(c, ControlCenterPanel.SHEET_W), -1, Gravity.END);
@@ -94,6 +137,7 @@ final class NativeTheme {
     }
     static void sheetIn(View card) {
         card.animate().cancel();
+        if (NavigationMotion.INSTANT) { card.setAlpha(1f); card.setTranslationX(0f); return; }
         card.setAlpha(0f); card.setTranslationX(px(card.getContext(), 36));
         card.animate().alpha(1f).translationX(0f).setDuration(200).setInterpolator(new DecelerateInterpolator(1.6f)).withLayer().start();
     }

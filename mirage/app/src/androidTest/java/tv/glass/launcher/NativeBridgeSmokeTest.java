@@ -66,7 +66,7 @@ public class NativeBridgeSmokeTest {
                     assertEquals(port, bridge.nativeStart(handle, port));
                     assertInfoResponse(port);
                     assertStatus(port,"POST /rate?value HTTP/1.1\r\nX-Apple-Session-ID: audit-qa\r\nContent-Length: 0\r\n\r\n",pin?403:400);
-                    assertPinProofRequired(port);
+                    assertPinProofRequired(port,pin);
                     assertMalformedPin(port,"YnBsaXN0MDDSAQIDBFdhdXRoVGFnU2Vwa08QEAAAAAAAAAAAAAAAAAAAAABPECAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAgNFRksAAAAAAAAAQEAAAAAAAAABQAAAAAAAAAAAAAAAAAAAE8=");
                     assertMalformedPin(port,"YnBsaXN0MDDSAQIDA1dhdXRoVGFnU2Vwa0EACA0VGQAAAAAAAAEBAAAAAAAAAAQAAAAAAAAAAAAAAAAAAAAb");
                     if(pin)assertStatus(port,"SETUP * RTSP/1.0\r\nCSeq: 1\r\nContent-Length: 0\r\n\r\n",403);
@@ -82,16 +82,25 @@ public class NativeBridgeSmokeTest {
         }
     }
 
-    private static void assertPinProofRequired(int port)throws Exception {
+    private static final String USER="YnBsaXN0MDDSAQIDBFZtZXRob2RUdXNlclNwaW5YYXVkaXQtcWEIDRQZHQAAAAAAAAEBAAAAAAAAAAUAAAAAAAAAAAAAAAAAAAAm";
+    private static void assertPinProofRequired(int port,boolean fixedPin)throws Exception {
         try(Socket socket=new Socket("127.0.0.1",port)){
             socket.setSoTimeout(5000);
-            assertEquals(200,pinStep(socket,"YnBsaXN0MDDSAQIDBFZtZXRob2RUdXNlclNwaW5YYXVkaXQtcWEIDRQZHQAAAAAAAAEBAAAAAAAAAAUAAAAAAAAAAAAAAAAAAAAm"));
+            // Without a fixed code, none is on the screen yet: refused.
+            assertEquals(fixedPin?200:403,pinStep(socket,USER));
+        }
+        try(Socket socket=new Socket("127.0.0.1",port)){
+            socket.setSoTimeout(5000);
+            assertEquals(200,step(socket,"/pair-pin-start",new byte[0]));
+            assertEquals(200,pinStep(socket,USER));
             assertEquals(470,pinStep(socket,"YnBsaXN0MDDSAQIDBFdhdXRoVGFnU2Vwa08QEPH9M2wegmi20EVHoQVrvNdPECCfKtEsBysBqeSAttxptqxDvKqNBXrIkwi+zyQTBYmVhggNFRksAAAAAAAAAQEAAAAAAAAABQAAAAAAAAAAAAAAAAAAAE8="));
         }
     }
     private static int pinStep(Socket socket,String encoded)throws Exception {
-        byte[] body=android.util.Base64.decode(encoded,android.util.Base64.DEFAULT);
-        socket.getOutputStream().write(("POST /pair-setup-pin RTSP/1.0\r\nCSeq: 1\r\nContent-Type: application/x-apple-binary-plist\r\nContent-Length: "+body.length+"\r\n\r\n").getBytes(StandardCharsets.US_ASCII));
+        return step(socket,"/pair-setup-pin",android.util.Base64.decode(encoded,android.util.Base64.DEFAULT));
+    }
+    private static int step(Socket socket,String path,byte[] body)throws Exception {
+        socket.getOutputStream().write(("POST "+path+" RTSP/1.0\r\nCSeq: 1\r\nContent-Type: application/x-apple-binary-plist\r\nContent-Length: "+body.length+"\r\n\r\n").getBytes(StandardCharsets.US_ASCII));
         socket.getOutputStream().write(body);
         java.io.InputStream in=socket.getInputStream();
         ByteArrayOutputStream headers=new ByteArrayOutputStream();
@@ -148,7 +157,7 @@ public class NativeBridgeSmokeTest {
         }
     }
 
-    private static final class Callbacks implements RaopCallbackHandler, LogListener {
+    static class Callbacks implements RaopCallbackHandler, LogListener {
         public byte[] obtainVideoBuffer(int size) { return new byte[size]; }
         public void onVideoData(byte[] d, int n, long t, boolean h) {}
         public void onAudioFormat(int ct, int spf, boolean screen) {}

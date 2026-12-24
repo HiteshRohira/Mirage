@@ -3,12 +3,20 @@ package tv.glass.launcher;
 /** Pure geometry and timing for lightweight launcher navigation motion. */
 final class NavigationMotion {
 
-    static final int SURFACE_DURATION_MS = 220;
-    static final int GRID_FOCUS_DURATION_MS = 120;
+    /** Selection and surfaces land in the frame after the key press. Every
+     *  extra frame of travel is time the viewer waits for the result, and on a
+     *  slow TV it is also work that can drop frames. Set to false for motion. */
+    static final boolean INSTANT = true;
+    static final int SURFACE_DURATION_MS = ms(220);
+    static final int GRID_FOCUS_DURATION_MS = ms(120);
 
     private static final float MAX_SURFACE_TRAVEL_FRACTION = 0.55f;
 
     private NavigationMotion() {}
+
+    /** Length of an interface transition: zero while {@link #INSTANT}. A view
+     *  animator of zero length applies its end state as it starts. */
+    static int ms(int smooth) { return INSTANT ? 0 : smooth; }
 
     /**
      * Returns the translation that visually aligns a resting target with the

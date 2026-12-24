@@ -16,12 +16,12 @@ import java.util.List;
  * <ul>
  *   <li>The <b>home favourites row</b> (pinned to the bottom, same look as the
  *       legacy shelf) shows the first {@code homeCount} apps of the visible
- *       list, centred when there are fewer than {@link #COLS}.</li>
+ *       list, left-aligned when there are fewer than {@link #COLS}.</li>
  *   <li>The <b>app drawer</b> is a vertical recycling grid, {@link #COLS} apps
  *       per row, showing the <em>entire</em> visible list. Its first row is
- *       the home row (the first {@code homeCount} apps, rendered centred to
- *       mirror the bottom row); the remaining apps fill rows 1+ left-aligned,
- *       {@link #COLS} per row, with the last (incomplete) row left-aligned.</li>
+ *       the home row (the first {@code homeCount} apps); the remaining apps
+ *       fill rows 1+, {@link #COLS} per row. Every row starts at the same
+ *       left edge, so columns line up throughout.</li>
  * </ul>
  *
  * <p><b>"Option A" — one continuous space.</b> Home membership is purely

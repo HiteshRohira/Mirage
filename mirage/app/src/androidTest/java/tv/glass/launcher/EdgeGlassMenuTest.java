@@ -3,14 +3,13 @@ package tv.glass.launcher;
 import static androidx.test.platform.app.InstrumentationRegistry.getInstrumentation;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertSame;
 import static org.junit.Assert.assertTrue;
 import static org.junit.Assert.fail;
 
 import android.content.res.Configuration;
-import android.graphics.Color;
-import android.graphics.drawable.GradientDrawable;
 import android.os.SystemClock;
 import android.view.KeyEvent;
 import android.view.View;
@@ -56,15 +55,15 @@ public class EdgeGlassMenuTest {
                             View.GONE, ((View) field(a, name)).getVisibility());
                 }
 
-                // Feather uses the native glass gradient, with rounded corners.
+                // Shared glass panel; its corner is concentric with the rows.
                 LinearLayout col = firstLinearLayoutChild((ViewGroup) overlay);
                 assertNotNull("menu column present", col);
-                assertFeatherPanel(col, NativeTheme.px(a, 22));
+                assertFeatherPanel(col, NativeTheme.px(a, NativeTheme.R_ROW + 8));
 
                 float density = a.getResources().getDisplayMetrics().density;
-                assertEquals("menu column min width is the shared floor, not 140dp",
-                        EdgeGlassStyle.dp(density, EdgeGlassStyle.MENU_MIN_WIDTH_DP),
-                        col.getMinimumWidth());
+                assertTrue("menu column min width respects the shared floor",
+                        col.getMinimumWidth() >= EdgeGlassStyle.dp(
+                                density, EdgeGlassStyle.MENU_MIN_WIDTH_DP));
             });
         }
     }
@@ -114,9 +113,14 @@ public class EdgeGlassMenuTest {
         try (ActivityScenario<LauncherActivity> scenario = launchSettledLauncher()) {
             scenario.onActivity(a -> assertTrue(((View) field(a, "mapperBtnView")).performClick()));
             View overlay = awaitVisibleViewField(scenario, "controlCenter");
+            scenario.onActivity(a -> assertTrue(overlay.findViewWithTag("launcher-settings").performClick()));
+            awaitValue(scenario, "settled Launcher settings", a -> {
+                ControlCenterPanel panel = (ControlCenterPanel) overlay;
+                return panel.isDetailVisible("launcher-settings") && !panel.isTransitioning() ? panel : null;
+            });
             scenario.onActivity(a -> {
                 View appearance = overlay.findViewWithTag("appearance");
-                assertNotNull("Appearance tile is reachable from Control Center", appearance);
+                assertNotNull("Appearance is reachable from Launcher settings", appearance);
                 assertTrue(appearance.performClick());
             });
             awaitValue(scenario, "settled embedded Appearance", a -> {
@@ -128,7 +132,7 @@ public class EdgeGlassMenuTest {
             scenario.onActivity(a -> {
                 View sheet = (View) field(overlay, "card");
                 assertFeatherPanel(sheet, NativeTheme.px(a, 30));
-                assertEquals("native sheet width", NativeTheme.px(a, 440), sheet.getWidth());
+                assertEquals("native sheet width", NativeTheme.px(a, ControlCenterPanel.SHEET_W), sheet.getWidth());
                 assertTrue("sheet stays within the screen", sheet.getRight() <= overlay.getWidth());
                 View settings = (View) field(a, "settingsCard");
                 assertTrue("settings content belongs to the visible detail",
@@ -141,16 +145,21 @@ public class EdgeGlassMenuTest {
                 }
                 press(a, KeyEvent.KEYCODE_BACK);
             });
-            awaitValue(scenario, "Appearance tile restored after Back", a -> {
+            awaitValue(scenario, "Appearance row restored after Back", a -> {
                 ControlCenterPanel panel = (ControlCenterPanel) overlay;
                 View focused = a.getCurrentFocus();
                 return panel.isVisible() && !panel.isTransitioning()
                         && !panel.isDetailVisible("appearance") && focused != null
                         && "appearance".equals(focused.getTag()) ? focused : null;
             });
+            scenario.onActivity(a -> press(a, KeyEvent.KEYCODE_BACK));
+            awaitValue(scenario, "Launcher settings tile restored after Back", a -> {
+                View focused = a.getCurrentFocus();
+                return focused != null && "launcher-settings".equals(focused.getTag()) ? focused : null;
+            });
             scenario.onActivity(a -> {
                 press(a, KeyEvent.KEYCODE_BACK);
-                assertEquals(View.GONE, overlay.getVisibility());
+                assertFalse(((ControlCenterPanel) overlay).isVisible());
                 assertSame("closing restores the toolbar anchor",
                         field(a, "mapperBtnView"), a.getCurrentFocus());
             });
@@ -158,16 +167,10 @@ public class EdgeGlassMenuTest {
     }
 
     private static void assertFeatherPanel(View view, int cornerRadius) {
-        assertTrue("Feather panel uses a native gradient", view.getBackground() instanceof GradientDrawable);
-        GradientDrawable background = (GradientDrawable) view.getBackground();
-        assertEquals("rounded native glass", cornerRadius, background.getCornerRadius(), 0.1f);
-        int[] colors = background.getColors();
-        assertNotNull("glass gradient colors", colors);
-        assertEquals("three-stop glass panel", 3, colors.length);
-        for (int color : colors) {
-            assertTrue("sheet provides readable contrast", Color.alpha(color) >= 220);
-            assertTrue("sheet remains translucent", Color.alpha(color) < 255);
-        }
+        assertTrue("panel uses the shared glass", view.getBackground() instanceof LiquidGlassDrawable);
+        LiquidGlassDrawable background = (LiquidGlassDrawable) view.getBackground();
+        assertEquals("panel material", LiquidGlassDrawable.Style.PANEL, background.style());
+        assertEquals("rounded native glass", cornerRadius, (Float) field(background, "radius"), 0.1f);
     }
 
     private static boolean isDescendant(View ancestor, View child) {
@@ -217,6 +220,7 @@ public class EdgeGlassMenuTest {
         return awaitValue(scenario, "visible " + fieldName, activity -> {
             View view = (View) field(activity, fieldName);
             return view != null && view.getVisibility() == View.VISIBLE && view.isShown()
+                    && (!(view instanceof ControlCenterPanel) || ((ControlCenterPanel) view).isVisible())
                     && view.getWidth() > 0 && view.getHeight() > 0 ? view : null;
         });
     }

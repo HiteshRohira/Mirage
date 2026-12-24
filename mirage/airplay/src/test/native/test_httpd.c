@@ -10,6 +10,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/resource.h>
 #include <sys/socket.h>
 #include <sys/time.h>
 #include <time.h>
@@ -63,6 +64,14 @@ static void conn_request(void *ptr, http_request_t *request, http_response_t **r
             http_response_init(*response,"HTTP/1.1",500,"Queue failed");
         }
         http_response_finish(*response,"ok",2);
+    } else if (!strcmp(url, "/headers")) {
+        size_t name = 0, value = 0; int count = 0; char *all = NULL, body[128];
+        http_request_header_get_size(request, &count, &name, &value);
+        http_request_get_header_string(request, &all); free(all);
+        int n = snprintf(body, sizeof(body), "[%s][%s][%s]%d,%d,%d", http_request_get_header(request, "X-First"),
+                http_request_get_header(request, "X-Second"), http_request_get_header(request, "X-Last"),
+                count, (int) name, (int) value);
+        http_response_finish(*response, body, n);
     } else if (!strcmp(url, "/large")) {
         size_t size = 8 * 1024 * 1024;
         char *body = calloc(1,size);
@@ -134,6 +143,15 @@ int main(void) {
     close(rtsp);
     CHECK(!strcmp(last_protocol, "RTSP/1.0"), "RTSP protocol: [%s]", last_protocol);
 
+    /* A header without a value is one, and the next header is its own (patch 0036). */
+    int bare = dial(port);
+    const char *headers = "GET /headers HTTP/1.1\r\nX-First:\r\nX-Second: two\r\nX-Last:\r\n\r\n";
+    send(bare, headers, strlen(headers), 0);
+    memset(rbuf, 0, sizeof(rbuf));
+    recv(bare, rbuf, sizeof(rbuf) - 1, 0);
+    close(bare);
+    CHECK(strstr(rbuf, "[][two][]3,8,3"), "headers without a value: %s", rbuf);
+
     /* 1. A client that sends fewer than 8 bytes and stalls must not block others. */
     int stalled = dial(port);
     send(stalled, "GE", 2, 0);
@@ -183,6 +201,24 @@ int main(void) {
     CHECK(closed_by_server(url), "16 KB URL was not rejected");
     close(url);
     CHECK(request_ok(port), "server unhealthy after malformed input");
+
+    /* Failing to accept one caller must not end the server (patch 0031). */
+    {
+        int late = socket(AF_INET, SOCK_STREAM, 0), held[1024], n = 0;
+        struct rlimit old, low;
+        usleep(100000);  /* let the server close the connection before this one */
+        getrlimit(RLIMIT_NOFILE, &old);
+        low = old; low.rlim_cur = 128;
+        setrlimit(RLIMIT_NOFILE, &low);
+        while (n < 1024 && (held[n] = dup(late)) >= 0) n++;
+        struct sockaddr_in a = { .sin_family = AF_INET, .sin_port = htons(port), .sin_addr.s_addr = htonl(INADDR_LOOPBACK) };
+        CHECK(!connect(late, (struct sockaddr *) &a, sizeof(a)), "connect while out of descriptors");
+        usleep(300000);
+        while (n > 0) close(held[--n]);
+        setrlimit(RLIMIT_NOFILE, &old);
+        close(late);
+        CHECK(request_ok(port), "server stopped listening after one failed accept");
+    }
 
     /* 5. Many short connections in a row (stress). */
     int ok = 0;

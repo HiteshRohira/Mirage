@@ -3,7 +3,6 @@ package tv.glass.launcher;
 import android.content.Context;
 import android.graphics.Bitmap;
 import android.graphics.Color;
-import android.text.TextUtils;
 import android.view.Gravity;
 import android.view.View;
 import android.widget.ImageView;
@@ -29,8 +28,12 @@ final class GlassRemotePanel {
                     new java.util.concurrent.ThreadPoolExecutor.DiscardOldestPolicy());
     private static final java.util.Map<LinearLayout,Long> generations=new java.util.WeakHashMap<>();
 
+    /** White QR card and the quiet zone inside it, in px() units. The zone is
+     *  over four modules wide at every size the pairing URL can need. */
+    private static final int QR_CARD=212, QR_QUIET=22;
+
     static LinearLayout create(Context context){
-        LinearLayout content=new LinearLayout(context);content.setOrientation(LinearLayout.VERTICAL);content.setGravity(Gravity.CENTER_HORIZONTAL);
+        LinearLayout content=new LinearLayout(context);content.setOrientation(LinearLayout.VERTICAL);
         fill(content,null,false);
         // A phone that pairs replaces the code: show the new QR and code without
         // having to reopen the page.
@@ -59,6 +62,7 @@ final class GlassRemotePanel {
         long generation=generations.getOrDefault(content,0L)+1;
         generations.put(content,generation);
         Context context=content.getContext().getApplicationContext();
+        final int size=NativeTheme.px(content.getContext(),QR_CARD-2*QR_QUIET);
         worker.execute(()->{
             boolean enabled=GlassRemoteAccess.enabled(context);
             PairingBook book=null;String host=null;Bitmap qr=null;
@@ -68,9 +72,11 @@ final class GlassRemotePanel {
                     host=address();
                     if(host!=null){
                         String url="http://"+host+":"+GlassRemoteServer.PORT+"/?pair="+book.pin;
-                        BitMatrix matrix=new QRCodeWriter().encode(url,BarcodeFormat.QR_CODE,256,256,Collections.singletonMap(EncodeHintType.MARGIN,2));
-                        int[] pixels=new int[256*256];for(int y=0;y<256;y++)for(int x=0;x<256;x++)pixels[y*256+x]=matrix.get(x,y)?Color.BLACK:Color.WHITE;
-                        qr=Bitmap.createBitmap(pixels,256,256,Bitmap.Config.ARGB_8888);
+                        // Drawn 1:1, so every module is a whole number of pixels.
+                        // The white card around it supplies the quiet zone.
+                        BitMatrix matrix=new QRCodeWriter().encode(url,BarcodeFormat.QR_CODE,size,size,Collections.singletonMap(EncodeHintType.MARGIN,0));
+                        int[] pixels=new int[size*size];for(int y=0;y<size;y++)for(int x=0;x<size;x++)pixels[y*size+x]=matrix.get(x,y)?Color.BLACK:Color.WHITE;
+                        qr=Bitmap.createBitmap(pixels,size,size,Bitmap.Config.RGB_565);
                     }
                 }
             }catch(Exception ignored){}
@@ -89,47 +95,40 @@ final class GlassRemotePanel {
         View currentFocus=content.findFocus();
         if(currentFocus!=null&&currentFocus.getTag() instanceof String)focusTag=(String)currentFocus.getTag();
         content.setTag(access==null?-1L:access.revision);
+        boolean hadFocus=currentFocus!=null;
+        if(hadFocus)SheetUi.holdFocus(content);
         content.removeAllViews();
-        try{
-            if(on){
-                if(access==null)throw new IllegalStateException("Remote settings unavailable");
-                TextView intro=text(context,"Scan with your camera",16);intro.setGravity(Gravity.CENTER);content.addView(intro);
-                if(address!=null){
-                    String url="http://"+address+":"+GlassRemoteServer.PORT+"/";String pairUrl=url+"?pair="+access.pin;
-                    ImageView qr=new ImageView(context);qr.setImageBitmap(image);qr.setContentDescription("QR code for the phone remote");
-                    LinearLayout.LayoutParams qp=new LinearLayout.LayoutParams(NativeTheme.px(context,200),NativeTheme.px(context,200));qp.topMargin=NativeTheme.px(context,16);qp.bottomMargin=NativeTheme.px(context,10);content.addView(qr,qp);
-                    content.addView(text(context,url,15));
-                }else content.addView(text(context,"Connect this TV to Wi-Fi first.",15));
-                TextView pin=text(context,"Pairing code  ·  "+access.pin,24);LinearLayout.LayoutParams pp=new LinearLayout.LayoutParams(-2,-2);pp.topMargin=NativeTheme.px(context,14);content.addView(pin,pp);
-                int phones=access.deviceCount();
-                TextView hint=text(context,"Scanning connects your phone instantly — no code to type.\nEach phone gets its own connection; the code changes after each one.\n"
-                        +(phones==0?"No phones paired yet.":phones==1?"1 phone paired.":phones+" phones paired."),12);hint.setGravity(Gravity.CENTER);hint.setTextColor(0xFFD4CEDA);
-                LinearLayout.LayoutParams hp=new LinearLayout.LayoutParams(-1,-2);hp.topMargin=NativeTheme.px(context,12);content.addView(hint,hp);
-            }else{
-                TextView off=text(context,"The phone remote is off. Phones can’t control this TV.",15);off.setGravity(Gravity.CENTER);content.addView(off);
-            }
-        }catch(Exception e){content.addView(text(context,"Phone remote is starting. Close and reopen this page.",15));}
-        View toggle=row(context,"remote-toggle","Phone remote",on?"On · phones on this Wi-Fi can pair":"Off · the TV doesn’t listen for phones",on,()->{
+        int phones=access==null?0:access.deviceCount();
+        if(!on)SheetUi.add(content,SheetUi.info(context,R.drawable.ic_btp_remote,"Phone remote is off","Phones can’t control this TV."));
+        else if(access==null)SheetUi.add(content,SheetUi.info(context,R.drawable.ic_btp_remote,"Phone remote is starting…","If this stays here, go back and open the page again."));
+        else if(address==null || image==null)SheetUi.add(content,SheetUi.info(context,R.drawable.ic_feather_wifi,"Connect this TV to Wi-Fi first","Your phone needs to be on the same network."));
+        else {
+            content.addView(pairing(context,access.pin,address,image),new LinearLayout.LayoutParams(-1,-2));
+            TextView help=SheetUi.note(context,"Point your phone’s camera at the code to connect.");
+            LinearLayout.LayoutParams hp=new LinearLayout.LayoutParams(-1,-2);hp.topMargin=NativeTheme.px(context,16);
+            content.addView(help,hp);
+        }
+        View toggle=SheetUi.toggleRow(context,"remote-toggle",R.drawable.ic_btp_remote,"Phone remote",on?"Phones on this Wi-Fi can pair":"Off",on,()->{
             worker.execute(()->{
                 try{GlassRemoteAccess.setEnabled(context,!on);}catch(Exception ignored){}
                 content.post(()->{AirPlayMonitorService.start(context,AirPlayMonitorService.ACTION_REMOTE_CHANGED);fill(content,"remote-toggle",false);});
             });
         });
-        addRow(content,toggle,24);
+        SheetUi.add(content,toggle);
         if(on){
-            View forget=row(context,"remote-forget","Forget paired phones",
-                    confirmForget?"Are you sure? All phones will be disconnected":"New code; phones paired before stop working",null,()->{
+            View forget=SheetUi.row(context,"remote-forget",R.drawable.ic_feather_user_x,"Forget paired phones",
+                    confirmForget?"Press again to disconnect every phone":phones==0?"No phones paired yet":phones==1?"1 phone paired":phones+" phones paired",null,()->{
                 if(!confirmForget){fill(content,"remote-forget",true);return;}
                 worker.execute(()->{
                     try{GlassRemoteAccess.forgetAll(context);}catch(Exception ignored){}
                     content.post(()->{AirPlayMonitorService.start(context,AirPlayMonitorService.ACTION_REMOTE_CHANGED);fill(content,"remote-forget",false);});
                 });
             });
-            addRow(content,forget,10);
+            SheetUi.add(content,forget);
             if(confirmForget){
                 // Read as a warning, not as another subtitle.
                 View sub=forget.findViewWithTag("secondary");
-                if(sub instanceof TextView){sub.setTag("warning");ControlCenterPanel.tint(sub,forget.hasFocus()||forget.isFocused());}
+                if(sub instanceof TextView){sub.setTag("warning");SheetUi.tint(sub,forget.hasFocus()||forget.isFocused());}
                 // The confirmation is armed only briefly and only while this row
                 // keeps focus, so a much later press cannot forget every phone.
                 Runnable disarm=()->{
@@ -145,34 +144,35 @@ final class GlassRemotePanel {
                 });
             }
         }
-        if(focusTag!=null){View f=content.findViewWithTag(focusTag);if(f!=null)f.requestFocus();}
-        else if(content.findFocus()==null)content.requestFocus(View.FOCUS_DOWN);
+        View target=focusTag==null?null:content.findViewWithTag(focusTag);
+        // Rows that load after the page opened take the focus it was holding.
+        if(target==null && hadFocus)target=toggle;
+        if(target!=null)target.requestFocus();
+        SheetUi.releaseFocus(content);
     }
-    private static void addRow(LinearLayout content,View row,int top){
-        LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-1,NativeTheme.px(content.getContext(),64));lp.topMargin=NativeTheme.px(content.getContext(),top);
-        content.addView(row,lp);
-    }
-    /** Glass row matching Control Center; {@code checked} non-null draws a switch. */
-    private static View row(Context c,String tag,String title,String subtitle,Boolean checked,Runnable action){
+    /** The QR on its white card, with the code to type instead beside it. */
+    private static View pairing(Context c,String pin,String address,Bitmap image){
         LinearLayout row=new LinearLayout(c);row.setGravity(Gravity.CENTER_VERTICAL);
-        int pad=NativeTheme.px(c,16);row.setPadding(pad,NativeTheme.px(c,8),pad,NativeTheme.px(c,8));
-        row.setFocusable(true);row.setFocusableInTouchMode(true);row.setClickable(true);row.setTag(tag);
-        row.setContentDescription(title+", "+subtitle);
+        ImageView qr=new ImageView(c);qr.setImageBitmap(image);qr.setScaleType(ImageView.ScaleType.CENTER);
+        android.graphics.drawable.GradientDrawable card=new android.graphics.drawable.GradientDrawable();
+        card.setColor(Color.WHITE);card.setCornerRadius(NativeTheme.px(c,NativeTheme.R_ROW));qr.setBackground(card);
+        qr.setContentDescription("QR code for the phone remote");
+        row.addView(qr,new LinearLayout.LayoutParams(NativeTheme.px(c,QR_CARD),NativeTheme.px(c,QR_CARD)));
         LinearLayout words=new LinearLayout(c);words.setOrientation(LinearLayout.VERTICAL);
-        row.addView(words,new LinearLayout.LayoutParams(0,-2,1));
-        TextView t=text(c,title,16);t.setTag("primary");words.addView(t);
-        TextView s=text(c,subtitle,12);s.setTag("secondary");s.setTextColor(0xFFD4CEDA);s.setSingleLine(true);s.setEllipsize(TextUtils.TruncateAt.END);
-        LinearLayout.LayoutParams sl=new LinearLayout.LayoutParams(-1,-2);sl.topMargin=NativeTheme.px(c,4);words.addView(s,sl);
-        if(checked!=null){
-            row.addView(NativeTheme.toggle(c,checked),new LinearLayout.LayoutParams(NativeTheme.px(c,42),NativeTheme.px(c,24)));
-            NativeTheme.switchSemantics(row,checked);
-        }
-        NativeTheme.setRow(row,false,18);
-        row.setOnClickListener(v->action.run());
-        row.setOnFocusChangeListener((v,f)->{NativeTheme.setRow(row,f,18);ControlCenterPanel.tint(row,f);});
+        LinearLayout.LayoutParams wp=new LinearLayout.LayoutParams(0,-2,1);wp.setMarginStart(NativeTheme.px(c,20));row.addView(words,wp);
+        words.addView(SheetUi.text(c,"Pairing code",NativeTheme.CAPTION,true));
+        TextView code=SheetUi.text(c,pin.length()==6?pin.substring(0,3)+" "+pin.substring(3):pin,NativeTheme.DISPLAY,false);
+        // Already the largest type on the sheet: do not also apply font scaling.
+        code.setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX,NativeTheme.px(c,NativeTheme.DISPLAY));
+        code.setSingleLine(true);
+        LinearLayout.LayoutParams cp=new LinearLayout.LayoutParams(-2,-2);cp.topMargin=NativeTheme.px(c,2);words.addView(code,cp);
+        TextView label=SheetUi.text(c,"Or type this address",NativeTheme.CAPTION,true);
+        LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-1,-2);lp.topMargin=NativeTheme.px(c,22);words.addView(label,lp);
+        TextView url=SheetUi.text(c,address+":"+GlassRemoteServer.PORT,NativeTheme.BODY,false);
+        url.setMaxLines(3);
+        LinearLayout.LayoutParams up=new LinearLayout.LayoutParams(-1,-2);up.topMargin=NativeTheme.px(c,4);words.addView(url,up);
         return row;
     }
-    private static TextView text(Context c,String value,int size){TextView v=new TextView(c);v.setText(value);v.setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX,NativeTheme.textPx(c,size));v.setTypeface(NativeTheme.regular());v.setTextColor(0xFFF8F7FA);return v;}
     private static String address()throws Exception{
         Enumeration<NetworkInterface> interfaces=NetworkInterface.getNetworkInterfaces();String fallback=null,ipv6=null;
         while(interfaces.hasMoreElements()){

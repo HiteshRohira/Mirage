@@ -1,0 +1,89 @@
+Subject: [PATCH] accept request headers without a value
+
+One such header ended the receiver. The limit on the length of values was never
+applied. After upstream 69ed4af6.
+
+--- a/lib/http_request.c
++++ b/lib/http_request.c
+@@ -149,6 +149,24 @@ on_header_field(llhttp_t *parser, const char *at, size_t length)
+     return 0;
+ }
+ 
++/* Glass: llhttp reports no value at all for a header that has none, which left
++ * the pair without one and put the next header's name after this one's. */
++static int
++on_header_value_complete(llhttp_t *parser)
++{
++    http_request_t *request = parser->data;
++    if (request->headers_index%2 == 0) {
++        request->headers_index++;
++    }
++    if (request->headers_index < request->headers_size && request->headers[request->headers_index] == NULL) {
++        request->headers[request->headers_index] = calloc(1, 1);
++        if (!request->headers[request->headers_index]) {
++            return -1;
++        }
++    }
++    return 0;
++}
++
+ static int
+ on_header_value(llhttp_t *parser, const char *at, size_t length)
+ {
+@@ -227,6 +245,7 @@ http_request_init(void)
+     request->parser_settings.on_version = &on_version;
+     request->parser_settings.on_header_field = &on_header_field;
+     request->parser_settings.on_header_value = &on_header_value;
++    request->parser_settings.on_header_value_complete = &on_header_value_complete;
+     request->parser_settings.on_body = &on_body;
+     request->parser_settings.on_message_complete = &on_message_complete;
+ 
+@@ -339,7 +358,7 @@ http_request_get_header(http_request_t *request, const char *name)
+     }
+ 
+     for (int i = 0; i < request->headers_size; i += 2) {
+-        if (!strcmp(request->headers[i], name)) {
++        if (request->headers[i] && !strcmp(request->headers[i], name)) {
+             return request->headers[i+1];
+         }
+     }
+@@ -358,13 +377,12 @@ http_request_header_get_size(http_request_t *request, int *num_fields, size_t *m
+     if (num_fields) {
+         *num_fields = request->headers_size / 2;
+     }
+-    for (int i = 0; i < request->headers_size; i +=2) {
+-        size_t len = strlen(request->headers[i]);
++    for (int i = 0; i < request->headers_size; i++) {
++        size_t len = request->headers[i] ? strlen(request->headers[i]) : 0;
+         total += len;
+-        if (i % 2 == 0 && max_field_len && len > *max_field_len) {
+-            *max_field_len = len;
+-        } else if (max_value_len && len > *max_value_len) {
+-            *max_value_len = len;
++        size_t *longest = i % 2 == 0 ? max_field_len : max_value_len;
++        if (longest && len > *longest) {
++            *longest = len;
+         }
+     }
+     return total;
+@@ -393,7 +411,7 @@ http_request_get_header_string(http_request_t *request, char **header_str)
+     }    
+     int len = 0;
+     for (int i = 0; i < request->headers_size; i++) {
+-        len += strlen(request->headers[i]);
++        len += request->headers[i] ? strlen(request->headers[i]) : 0;
+         if (i % 2 == 0) {
+             len += 2;
+         } else {
+@@ -406,8 +424,9 @@ http_request_get_header_string(http_request_t *request, char **header_str)
+     char *p = str;
+     int n = len + 1;
+     for (int i = 0; i < request->headers_size; i++) {
+-        int hlen = strlen(request->headers[i]); 
+-        snprintf(p, n, "%s", request->headers[i]);
++        const char *text = request->headers[i] ? request->headers[i] : "";
++        int hlen = strlen(text);
++        snprintf(p, n, "%s", text);
+         n -= hlen;
+         p += hlen;
+         if (i % 2 == 0) {

@@ -1,0 +1,92 @@
+Subject: [PATCH] start over when a sender sets up again
+
+The streams of the first setup kept running, and a new key replaced the one in
+use. After upstream 2b91898c, 90adc43f and 5812f849.
+
+--- a/lib/httpd.c
++++ b/lib/httpd.c
+@@ -206,6 +206,7 @@ httpd_init(logger_t *logger, httpd_callbacks_t *callbacks, int nohold)
+     /* Initial status joined */
+     httpd->running = 0;
+     httpd->joined = 1;
++    MUTEX_CREATE(httpd->run_mutex);
+ 
+     return httpd;
+ }
+@@ -215,6 +216,7 @@ httpd_destroy(httpd_t *httpd)
+ {
+     if (httpd) {
+         httpd_stop(httpd);
++        MUTEX_DESTROY(httpd->run_mutex);
+         free(httpd->connections);
+         free(httpd);
+     }
+--- a/lib/raop_handlers.h
++++ b/lib/raop_handlers.h
+@@ -324,6 +324,13 @@ raop_handler_pairsetup_pin(raop_conn_t *conn,
+         }
+         plist_mem_free(method);
+         method = NULL;
++        if (!raop->pin) {
++            logger_log(raop->logger, LOGGER_ERR, "no random pin available: client did not request PAIR-PIN-START before PAIR-SETUP-PIN");
++            http_response_init(response, "RTSP/1.0", 403, "Forbidden");
++            http_response_set_disconnect(response, 1);
++            plist_free(req_root_node);
++            return;
++        }
+         plist_get_string_val(req_user_node, &user);
+         logger_log(raop->logger, LOGGER_INFO, "pair-setup-pin:  device_id = %s", user);
+         snprintf(pin, 6, "%04u", raop->pin % 10000);
+@@ -779,8 +786,8 @@ raop_handler_setup(raop_conn_t *conn,
+             get_pairing_session_client_data(conn->session, &client_device_id, &client_pk);
+             if (client_pk && !strcmp(deviceID, client_device_id)) { 
+                 raop->callbacks.register_client(raop->callbacks.cls, client_device_id, client_pk, name); 
+-                free (client_pk);
+             }
++            free (client_pk);
+         }
+         plist_mem_free(deviceID);
+         deviceID = NULL;
+@@ -930,9 +937,20 @@ raop_handler_setup(raop_conn_t *conn,
+         }
+         unsigned short timing_lport = raop->timing_lport;
+ 
+-        conn->raop_ntp = NULL;
+-        conn->raop_rtp = NULL;
+-        conn->raop_rtp_mirror = NULL;
++        /* Glass: a client may set up again on the same connection; the
++         * streams use the clock, so that goes last. */
++        if (conn->raop_rtp) {
++            raop_rtp_destroy(conn->raop_rtp);
++            conn->raop_rtp = NULL;
++        }
++        if (conn->raop_rtp_mirror) {
++            raop_rtp_mirror_destroy(conn->raop_rtp_mirror);
++            conn->raop_rtp_mirror = NULL;
++        }
++        if (conn->raop_ntp) {
++            raop_ntp_destroy(conn->raop_ntp);
++            conn->raop_ntp = NULL;
++        }
+         char remote[40] = { 0 };
+         int len = utils_ipaddress_to_string(conn->remotelen, conn->remote, conn->zone_id, remote, (int) sizeof(remote));
+         if (!len || len > (int) sizeof(remote)) {
+@@ -986,6 +1004,7 @@ raop_handler_setup(raop_conn_t *conn,
+                            " key and iv): %llu", stream_connection_id);
+ 
+                 if (conn->raop_rtp_mirror) {
++                    raop_rtp_mirror_stop(conn->raop_rtp_mirror);  //ensure any prior mirror thread has closed
+                     raop_rtp_mirror_init_aes(conn->raop_rtp_mirror, &stream_connection_id);
+                     raop_rtp_mirror_start(conn->raop_rtp_mirror, &dport, raop->clientFPSdata);
+                     logger_log(raop->logger, LOGGER_DEBUG, "Mirroring initialized successfully");
+@@ -1332,6 +1351,10 @@ raop_handler_teardown(raop_conn_t *conn,
+         if (conn->raop_rtp) {
+             raop_rtp_destroy(conn->raop_rtp);
+             conn->raop_rtp = NULL;
++            /* Glass: the end of the sound, as when it is torn down by itself */
++            if (raop->callbacks.audio_stop_coverart_rendering) {
++                raop->callbacks.audio_stop_coverart_rendering(raop->callbacks.cls);
++            }
+         }
+         if (conn->raop_rtp_mirror) {
+             raop_rtp_mirror_destroy(conn->raop_rtp_mirror);

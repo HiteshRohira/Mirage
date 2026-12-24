@@ -1,0 +1,64 @@
+Subject: [PATCH] join stream threads that ended themselves
+
+A stream thread that stopped on its own (peer reset, closed mid-frame) was
+never joined and kept its sockets, so the same iPhone could not start
+mirroring or sound again on that connection.
+
+--- a/lib/raop_rtp_mirror.c
++++ b/lib/raop_rtp_mirror.c
+@@ -239,6 +239,7 @@
+             continue;
+         } else if (ret == -1) {
+             int sock_err = SOCKET_GET_ERROR();
++            if (sock_err == EINTR) continue;
+             logger_log(raop_rtp_mirror->logger, LOGGER_ERR,
+                        "raop_rtp_mirror error in select %d %s", sock_err, SOCKET_ERROR_STRING(sock_err));
+             break;
+@@ -751,7 +752,7 @@
+ 
+     if (unsupported_codec) {
+         CLOSESOCKET(raop_rtp_mirror->mirror_data_sock);
+-        raop_rtp_mirror_stop(raop_rtp_mirror);
++        raop_rtp_mirror->mirror_data_sock = -1;  /* raop_rtp_mirror_stop() joins this thread later */
+         raop_rtp_mirror->callbacks.video_reset(raop_rtp_mirror->callbacks.cls, RESET_TYPE_RTP_SHUTDOWN);
+     }
+ 
+@@ -835,7 +836,7 @@
+     /* Check that we are running and thread is not
+      * joined (should never be while still running) */
+     MUTEX_LOCK(raop_rtp_mirror->run_mutex);
+-    if (!raop_rtp_mirror->running || raop_rtp_mirror->joined) {
++    if (raop_rtp_mirror->joined) {
+         MUTEX_UNLOCK(raop_rtp_mirror->run_mutex);
+         return;
+     }
+--- a/lib/raop_rtp.c
++++ b/lib/raop_rtp.c
+@@ -441,6 +441,7 @@
+             continue;
+         } else if (ret == -1) {
+             int sock_err = SOCKET_GET_ERROR();
++            if (sock_err == EINTR) continue;
+             logger_log(raop_rtp->logger, LOGGER_ERR,
+                        "raop_rtp error in select %d %s", sock_err, SOCKET_ERROR_STRING(sock_err));
+             break;
+@@ -813,7 +814,7 @@
+     /* Check that we are running and thread is not
+      * joined (should never be while still running) */
+     MUTEX_LOCK(raop_rtp->run_mutex);
+-    if (!raop_rtp->running || raop_rtp->joined) {
++    if (raop_rtp->joined) {
+         MUTEX_UNLOCK(raop_rtp->run_mutex);
+         return;
+     }
+--- a/lib/raop_ntp.c
++++ b/lib/raop_ntp.c
+@@ -446,7 +446,7 @@
+     /* Check that we are running and thread is not
+      * joined (should never be while still running) */
+     MUTEX_LOCK(raop_ntp->run_mutex);
+-    if (!raop_ntp->running || raop_ntp->joined) {
++    if (raop_ntp->joined) {
+         MUTEX_UNLOCK(raop_ntp->run_mutex);
+         return;
+     }

@@ -69,4 +69,19 @@ public class PairingBookTest {
         assertEquals(PairingBook.MAX_DEVICES, b.deviceCount());
         assertFalse("oldest pairing is dropped first", b.isDevice(oldest));
     }
+
+    @Test public void copyIsIndependent() {
+        PairingBook book = new PairingBook("123456");
+        book.revision = 7;
+        book.devices.add(new PairingBook.Device("a", 1));
+        book.installs.add(new PairingBook.Install("i", 10));
+        PairingBook copy = book.copy();
+        org.junit.Assert.assertFalse(copy.installValid("i", 11));   // prunes the copy only
+        copy.devices.clear();
+        copy.pin = "000000";
+        org.junit.Assert.assertEquals("123456", book.pin);
+        org.junit.Assert.assertEquals(7, copy.revision);
+        org.junit.Assert.assertTrue(book.isDevice("a"));
+        org.junit.Assert.assertTrue(book.installValid("i", 9));
+    }
 }

@@ -138,6 +138,20 @@ static void test_prune(void) {
     free(out);
 }
 
+/* Signed links: the query is part of the address, for us and for the player. */
+static void test_media_uris(void) {
+    const char *master = "#EXTM3U\n#EXT-X-MEDIA:TYPE=AUDIO,URI=\"mlhls://localhost/a.m3u8?t=1,2&x=y\",NAME=\"en\"\n"
+        "#EXT-X-STREAM-INF:BANDWIDTH=1\r\nmlhls://localhost/720p/v.m3u8?token=abc\r\nmlhls://localhost/plain.m3u8";
+    char **uris = NULL;
+    int count = 0;
+    CHECK(create_media_uri_table("mlhls://localhost", master, (int) strlen(master), &uris, &count) == 0 && count == 3,
+          "media playlists found: %d", count);
+    const char *want[] = { "mlhls://localhost/a.m3u8?t=1,2&x=y", "mlhls://localhost/720p/v.m3u8?token=abc", "mlhls://localhost/plain.m3u8" };
+    for (int i = 0; i < count && i < 3; i++) CHECK(!strcmp(uris[i], want[i]), "uri %d: [%s]", i, uris[i]);
+    for (int i = 0; i < count; i++) free(uris[i]);
+    free(uris);
+}
+
 static void test_language(void) {
     airplay_video_t *av = airplay_video_init((raop_t *) 1, 7000, "fr:de");
     const char *master =
@@ -214,6 +228,7 @@ int main(void) {
     test_resolve();
     test_media_segments();
     test_prune();
+    test_media_uris();
     test_language();
     fuzz();
     airplay_video_destroy(fuzz_av);

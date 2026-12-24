@@ -1,0 +1,122 @@
+Subject: [PATCH] keep short mirror frames within their buffers
+
+A frame shorter than what was left of the last cipher block was decrypted past
+its end, and the parser looked at up to four bytes behind the frame. Running
+out of memory ended the whole receiver. Parameter sets are now always kept:
+they were dropped at random when their timestamp differed.
+
+--- a/lib/mirror_buffer.c
++++ b/lib/mirror_buffer.c
+@@ -92,10 +92,21 @@ mirror_buffer_init(logger_t *logger, const unsigned char *aeskey)
+ }
+ 
+ void mirror_buffer_decrypt(mirror_buffer_t *mirror_buffer, unsigned char* input, unsigned char* output, int inputLen) {
++    if (inputLen <= 0) {
++        return;
++    }
+     // Start decrypting
+     if (mirror_buffer->nextDecryptCount > 0) {//mirror_buffer->nextDecryptCount = 10
+-        for (int i = 0; i < mirror_buffer->nextDecryptCount; i++) {
+-            output[i] = (input[i] ^ mirror_buffer->og[(16 - mirror_buffer->nextDecryptCount) + i]);
++        /* Glass: a frame can be shorter than what is left of the last block;
++         * the rest of that block then belongs to the frame after it. */
++        int left = mirror_buffer->nextDecryptCount;
++        int count = left < inputLen ? left : inputLen;
++        for (int i = 0; i < count; i++) {
++            output[i] = (input[i] ^ mirror_buffer->og[(16 - left) + i]);
++        }
++        if (count < left) {
++            mirror_buffer->nextDecryptCount = left - count;
++            return;
+         }
+     }
+     // Handling encrypted bytes
+--- a/lib/raop_rtp_mirror.c
++++ b/lib/raop_rtp_mirror.c
+@@ -445,24 +445,26 @@ raop_rtp_mirror_thread(void *arg)
+                  * that has not yet been sent.   This will trigger prepending it to the current NAL, and sps_pps_len 
+                  * will be set to 0 after the sps_pps-prepended packet is finalized.  */
+ 
+-                if (sps_pps_len & (ntp_timestamp_raw != ntp_timestamp_nal)) {
+-                        logger_log(raop_rtp_mirror->logger, LOGGER_DEBUG,
+-                                   "raop_rtp_mirror: prepended sps_pps timestamp does not match timestamp of "
+-                                   "video payload\n%llu\n%llu , discarding", ntp_timestamp_raw, ntp_timestamp_nal);
+-                        sps_pps_len = 0;
++                /* Glass: these are the newest parameter sets whatever their
++                 * timestamp, and the decoder shows nothing without them. */
++                if (sps_pps_len && ntp_timestamp_raw != ntp_timestamp_nal) {
++                    logger_log(raop_rtp_mirror->logger, LOGGER_DEBUG,
++                               "raop_rtp_mirror: prepended sps_pps timestamp does not match timestamp of "
++                               "video payload\n%llu\n%llu", ntp_timestamp_raw, ntp_timestamp_nal);
+                 }
+-		
++                if (payload_size == 0) {
++                    break;   /* no picture in it */
++                }
++                payload_out = (unsigned char*) malloc(payload_size + sps_pps_len);
++                if (!payload_out) {
++                    logger_log(raop_rtp_mirror->logger, LOGGER_ERR,
++                               "raop_rtp_mirror: out of memory for a frame of %d bytes", payload_size);
++                    conn_reset = true;   /* the key stream is out of step now */
++                    break;
++                }
++                payload_decrypted = payload_out + sps_pps_len;
+                 if (sps_pps_len) {
+-                    payload_out = (unsigned char*) malloc(payload_size + sps_pps_len);
+-                    if (!payload_out) {
+-                        printf("Memory allocation failed (payload_out)\n");
+-                        exit(1);
+-                    }
+-                    payload_decrypted = payload_out + sps_pps_len;
+                     memcpy(payload_out, sps_pps, sps_pps_len);
+-                } else {
+-                    payload_out = (unsigned char*)  malloc(payload_size);
+-                    payload_decrypted = payload_out;
+                 }
+                 // Decrypt data: AES-CTR encryption/decryption  does not change the size of the data
+                 mirror_buffer_decrypt(raop_rtp_mirror->buffer, payload, payload_decrypted, payload_size);
+@@ -473,25 +475,31 @@ raop_rtp_mirror_thread(void *arg)
+                 int nalu_size = 0;
+                 int nalus_count = 0;
+                 while (nalu_size < payload_size) {
++                    if (payload_size - nalu_size < 4) {
++                        valid_data = false;
++                        break;
++                    }
+                     int nc_len = byteutils_get_int_be(payload_decrypted, nalu_size);
+                     /* nc_len is read from the payload, so it is only a
+                      * length if the unit it claims fits in what is left. */
+-                    if (nc_len < 0 || nalu_size + 4 > payload_size ||
+-                        nc_len > payload_size - nalu_size - 4) {
++                    if (nc_len < 0 || nc_len > payload_size - nalu_size - 4) {
+                         valid_data = false;
+                         break;
+                     }
+                     memcpy(payload_decrypted + nalu_size, nal_start_code, 4);
+                     nalu_size += 4;
++                    if (nc_len == 0) {
++                        continue;   /* no first byte to look at */
++                    }
+                     nalus_count++;
+-                    /* first bit of h264 nalu MUST be 0 ("forbidden_zero_bit") */
++                    /* first bit of h264/h265  nalu MUST be 0 ("forbidden_zero_bit") */
+                     if (payload_decrypted[nalu_size] & 0x80) {
+                         valid_data = false;
+                         break;
+                     }
+                     int nalu_type = 0;
+                     if (h265_video) {
+-                        nalu_type = payload_decrypted[nalu_size] & 0x7e >> 1;;
++                        nalu_type = (payload_decrypted[nalu_size] >> 1) & 0x3f;   //bits 1-6 give h265 nalu-type
+                         //logger_log(raop_rtp_mirror->logger, LOGGER_DEBUG," h265 video, NALU type %d, size %d", nalu_type, nc_len);
+                     } else {
+                         nalu_type = payload_decrypted[nalu_size] & 0x1f;
+@@ -724,7 +732,7 @@ raop_rtp_mirror_thread(void *arg)
+             payload = NULL;
+             memset(packet, 0, 128);
+             readstart = 0;
+-            if (unsupported_codec) {
++            if (unsupported_codec || conn_reset) {
+                 break;
+             }
+         }

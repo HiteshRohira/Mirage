@@ -23,7 +23,7 @@ public class ReleaseUiSmokeTest {
         try (ActivityScenario<LauncherActivity> scenario = ActivityScenario.launch(LauncherActivity.class)) {
             await(scenario, a -> a.hasWindowFocus() && a.getWindow().getDecorView().getWidth()
                     > a.getWindow().getDecorView().getHeight());
-            for (String page : new String[]{"airplay", "remote", "appearance"}) {
+            for (String page : new String[]{"airplay", "remote", "launcher-settings"}) {
                 scenario.onActivity(a -> {
                     View root = a.getWindow().getDecorView();
                     View anchor = described(root, false);
@@ -69,7 +69,7 @@ public class ReleaseUiSmokeTest {
     }
 
     private static View described(View view, boolean fullWidth) {
-        if (!view.isShown()) return null;
+        if (!view.isShown() || view instanceof ControlCenterPanel && !((ControlCenterPanel) view).isVisible()) return null;
         CharSequence description = view.getContentDescription();
         if ("Control Center".contentEquals(description == null ? "" : description)
                 && (view.getWidth() >= view.getRootView().getWidth() * .8f) == fullWidth) return view;

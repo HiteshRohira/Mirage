@@ -1,0 +1,178 @@
+Subject: [PATCH] check the length of audio and clock packets
+
+A failed read counted as a packet of 4 GB, and a short answer moved the clock.
+The clock no longer waits for the wall clock, which jumps after a start, and a
+stop is not missed. Cover art that was not picked up is freed. After upstream
+dc5ce103.
+
+--- a/lib/raop_ntp.c
++++ b/lib/raop_ntp.c
+@@ -189,7 +189,16 @@ raop_ntp_t *raop_ntp_init(logger_t *logger, raop_callbacks_t *callbacks, const c
+ 
+     MUTEX_CREATE(raop_ntp->run_mutex);
+     MUTEX_CREATE(raop_ntp->wait_mutex);
++#ifdef __ANDROID__
++    /* Glass: the wall clock jumps when the TV learns the time after a start */
++    pthread_condattr_t steady;
++    pthread_condattr_init(&steady);
++    pthread_condattr_setclock(&steady, CLOCK_MONOTONIC);
++    pthread_cond_init(&raop_ntp->wait_cond, &steady);
++    pthread_condattr_destroy(&steady);
++#else
+     COND_CREATE(raop_ntp->wait_cond);
++#endif
+     MUTEX_CREATE(raop_ntp->sync_params_mutex);
+     return raop_ntp;
+ }
+@@ -317,16 +326,13 @@ raop_ntp_thread(void *arg)
+         } else {
+             // Read response
+             response_len = recvfrom(raop_ntp->tsock, (char *)response, sizeof(response), 0, NULL, NULL);
+-            if (response_len < 0) {
++            if (response_len < 32) {   /* nothing, or not an answer */
+                 char time[30];
+                 ntp_timestamp_to_time(send_time, time, sizeof(time));
+                 logger_log(raop_ntp->logger, LOGGER_DEBUG , "raop_ntp receive timeout (request sent %s)", time);
+ 	    } else {
+                 recv_time = raop_ntp_get_local_time();
+                 client_ref_time = byteutils_get_long_be(response, 24);
+-                if (!raop_ntp->client_time_received) {
+-                    raop_ntp->client_time_received = true;
+-                }
+                 //local time of the server when the NTP response packet returns
+                 int64_t t3 = (int64_t) recv_time;
+ 
+@@ -375,6 +381,7 @@ raop_ntp_thread(void *arg)
+ 
+                 int64_t correction = offset - raop_ntp->sync_offset;
+                 raop_ntp->sync_offset = offset;
++                raop_ntp->client_time_received = true;
+                 raop_ntp->sync_dispersion = dispersion;
+                 raop_ntp->sync_delay = delay;
+                 MUTEX_UNLOCK(raop_ntp->sync_params_mutex);
+@@ -386,9 +393,19 @@ raop_ntp_thread(void *arg)
+         // Sleep for 3 seconds
+         struct timespec wait_time;
+         MUTEX_LOCK(raop_ntp->wait_mutex);
++#ifdef __ANDROID__
++        clock_gettime(CLOCK_MONOTONIC, &wait_time);
++#else
+         clock_gettime(CLOCK_REALTIME, &wait_time);
++#endif
+         wait_time.tv_sec += 3;
+-        pthread_cond_timedwait(&raop_ntp->wait_cond, &raop_ntp->wait_mutex, &wait_time);
++        /* a stop that came before this wait must not wait it out */
++        MUTEX_LOCK(raop_ntp->run_mutex);
++        bool stay = raop_ntp->running;
++        MUTEX_UNLOCK(raop_ntp->run_mutex);
++        if (stay) {
++            pthread_cond_timedwait(&raop_ntp->wait_cond, &raop_ntp->wait_mutex, &wait_time);
++        }
+         MUTEX_UNLOCK(raop_ntp->wait_mutex);
+     }
+ 
+@@ -507,10 +524,11 @@ uint64_t raop_ntp_get_local_time() {
+  * Returns the current time in nano seconds according to the remote wall clock.
+  */
+ uint64_t raop_ntp_get_remote_time(raop_ntp_t *raop_ntp) {
++    MUTEX_LOCK(raop_ntp->sync_params_mutex);
+     if  (!raop_ntp->client_time_received) {
++        MUTEX_UNLOCK(raop_ntp->sync_params_mutex);
+         return 0;
+     }
+-    MUTEX_LOCK(raop_ntp->sync_params_mutex);
+     int64_t offset = raop_ntp->sync_offset;
+     MUTEX_UNLOCK(raop_ntp->sync_params_mutex);
+     return (uint64_t) ((int64_t) raop_ntp_get_local_time() + offset);
+@@ -520,10 +538,11 @@ uint64_t raop_ntp_get_remote_time(raop_ntp_t *raop_ntp) {
+  * Returns the local wall clock time in nano seconds for the given point in remote clock time
+  */
+ uint64_t raop_ntp_convert_remote_time(raop_ntp_t *raop_ntp, uint64_t remote_time) {
++    MUTEX_LOCK(raop_ntp->sync_params_mutex);
+     if  (!raop_ntp->client_time_received) {
++        MUTEX_UNLOCK(raop_ntp->sync_params_mutex);
+         return 0;
+     }
+-    MUTEX_LOCK(raop_ntp->sync_params_mutex);
+     int64_t offset = raop_ntp->sync_offset;
+     MUTEX_UNLOCK(raop_ntp->sync_params_mutex);
+     return (uint64_t) ((int64_t) remote_time - offset);
+@@ -533,10 +552,11 @@ uint64_t raop_ntp_convert_remote_time(raop_ntp_t *raop_ntp, uint64_t remote_time
+  * Returns the remote wall clock time in nano seconds for the given point in local clock time
+  */
+ uint64_t raop_ntp_convert_local_time(raop_ntp_t *raop_ntp, uint64_t local_time) {
++    MUTEX_LOCK(raop_ntp->sync_params_mutex);
+     if  (!raop_ntp->client_time_received) {
++        MUTEX_UNLOCK(raop_ntp->sync_params_mutex);
+         return 0;
+     }
+-    MUTEX_LOCK(raop_ntp->sync_params_mutex);
+     int64_t offset = raop_ntp->sync_offset;
+     MUTEX_UNLOCK(raop_ntp->sync_params_mutex);
+     return (uint64_t) ((int64_t) local_time + offset);
+--- a/lib/raop_rtp.c
++++ b/lib/raop_rtp.c
+@@ -381,7 +381,7 @@ raop_rtp_thread_udp(void *arg)
+ {
+     raop_rtp_t *raop_rtp = arg;
+     unsigned char packet[RAOP_PACKET_LEN];
+-    unsigned int packetlen = 0;
++    int packetlen = 0;   /* negative when recvfrom failed */
+     struct sockaddr_storage saddr;
+     socklen_t saddrlen = 0;
+     bool got_remote_control_saddr = false;
+@@ -460,7 +460,8 @@ raop_rtp_thread_udp(void *arg)
+             } else {
+                 packetlen = recvfrom(raop_rtp->csock, (char *)packet, sizeof(packet), 0, NULL, NULL);
+             }
+-            int type_c = packet[1] & ~0x80;
++            /* without two new bytes, the last packet would be read again */
++            int type_c = packetlen >= 2 ? packet[1] & ~0x80 : 0;
+             logger_log(raop_rtp->logger, LOGGER_DEBUG, "\nraop_rtp type_c 0x%02x, packetlen = %d", type_c, packetlen);
+ 
+             if (type_c == 0x56 && packetlen >= 8) {
+@@ -514,7 +515,7 @@ raop_rtp_thread_udp(void *arg)
+                                (double) raop_rtp->client_ntp_sync / SEC, raop_rtp->rtp_sync, offset_change / SEC, str);
+                     free(str);
+                 }
+-            } else if (logger_debug) {
++            } else if (logger_debug && packetlen > 0) {
+                 char *str = utils_data_to_string(packet, packetlen, 16);
+                 logger_log(raop_rtp->logger, LOGGER_DEBUG, "raop_rtp unknown udp control packet\n%s", str);
+                 free(str);
+@@ -570,7 +571,7 @@ raop_rtp_thread_udp(void *arg)
+             //logger_log(raop_rtp->logger, LOGGER_DEBUG, "raop_rtp_thread_udp type_d 0x%02x, packetlen = %d", type_d, packetlen);
+ 	    
+             if (packetlen < 12)  {
+-                if (logger_debug) {
++                if (logger_debug && packetlen > 0) {
+                     char *str = utils_data_to_string(packet, packetlen, 16);
+                     logger_log(raop_rtp->logger, LOGGER_DEBUG, "Received short type_d = 0x%2x  packet with length %d:\n%s",
+                                packet[1] & ~0x80, packetlen, str);
+@@ -727,7 +728,9 @@ raop_rtp_set_metadata(raop_rtp_t *raop_rtp, const char *data, int datalen)
+         return;
+     }
+     unsigned char *metadata = (unsigned char *) malloc(datalen);
+-    assert(metadata);
++    if (!metadata) {
++        return;
++    }
+     memcpy(metadata, data, datalen);
+ 
+     /* Set metadata in thread instead */
+@@ -749,11 +752,14 @@ raop_rtp_set_coverart(raop_rtp_t *raop_rtp, const char *data, int datalen)
+         return;
+     }
+     unsigned char *coverart = (unsigned char *) malloc(datalen);
+-    assert(coverart);
++    if (!coverart) {
++        return;
++    }
+     memcpy(coverart, data, datalen);
+ 
+     /* Set coverart in thread instead */
+     MUTEX_LOCK(raop_rtp->run_mutex);
++    free(raop_rtp->coverart);   /* not picked up yet */
+     raop_rtp->coverart = coverart;
+     raop_rtp->coverart_len = datalen;
+     MUTEX_UNLOCK(raop_rtp->run_mutex);

@@ -32,6 +32,7 @@ public:
             if (mVm->AttachCurrentThread(&env, nullptr) != JNI_OK) return;
             attached = true;
         }
+        if (!env) return;
         env->DeleteGlobalRef(mObj);
         if (attached) mVm->DetachCurrentThread();
     }
@@ -60,7 +61,10 @@ private:
             if (mVm->AttachCurrentThread(&env, nullptr) != JNI_OK) return;
             attached = true;
         }
+        // the caller's own exception must reach it, and no call is allowed until then
+        if (!env || env->ExceptionCheck()) return;
         jstring s = env->NewStringUTF(buf);
+        if (!s) { env->ExceptionClear(); return; }
         env->CallVoidMethod(mObj, mMethod, s);
         if (env->ExceptionCheck()) { env->ExceptionDescribe(); env->ExceptionClear(); }
         env->DeleteLocalRef(s);

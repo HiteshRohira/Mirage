@@ -21,8 +21,8 @@ public class NavigationMotionTest {
     }
 
     @Test
-    public void motionDurationsStayBelowPerceivedLagThreshold() {
-        assertEquals(220, NavigationMotion.SURFACE_DURATION_MS);
-        assertEquals(120, NavigationMotion.GRID_FOCUS_DURATION_MS);
+    public void selectionAndSurfacesLandWithoutTravel() {
+        assertEquals(0, NavigationMotion.SURFACE_DURATION_MS);
+        assertEquals(0, NavigationMotion.GRID_FOCUS_DURATION_MS);
     }
 }

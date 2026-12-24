@@ -21,7 +21,7 @@ class VideoPipeline {
     @Volatile private var running = false
 
     private var egl: EglCore? = null
-    private var window: EGLSurface = EGL14.EGL_NO_SURFACE
+    @Volatile private var window: EGLSurface = EGL14.EGL_NO_SURFACE
     private var winW = 0
     private var winH = 0
 
@@ -53,6 +53,21 @@ class VideoPipeline {
         pendingDisplay = surface
         displayDirty = true
         lock.notifyAll()
+    }
+
+    /** Lets go of the display and returns once it is free: a surface takes one
+     *  producer, so a decoder cannot start on it while GL still holds it. */
+    fun releaseDisplay() = synchronized(lock) {
+        pendingDisplay = null
+        if (!running || (window == EGL14.EGL_NO_SURFACE && !displayDirty)) return@synchronized
+        displayDirty = true
+        lock.notifyAll()
+        val until = System.nanoTime() + RELEASE_WAIT_NS
+        while (running && (displayDirty || window != EGL14.EGL_NO_SURFACE)) {
+            val leftMs = (until - System.nanoTime()) / 1_000_000
+            if (leftMs <= 0) { Log.w(TAG, "display not released in time"); break }
+            lock.wait(leftMs)
+        }
     }
 
     fun setVideoSize(w: Int, h: Int) {
@@ -102,7 +117,10 @@ class VideoPipeline {
                 }
             }
             if (!running) break
-            if (displayChanged) _bindDisplay(newDisplay)
+            if (displayChanged) {
+                _bindDisplay(newDisplay)
+                synchronized(lock) { lock.notifyAll() }
+            }
             if (doFrame) _consumeAndDraw()
         }
         _releaseGl()
@@ -220,6 +238,7 @@ class VideoPipeline {
 
     companion object {
         private const val TAG = "VideoPipeline"
+        private const val RELEASE_WAIT_NS = 1_000_000_000L
 
         private val POS = _fb(floatArrayOf(-1f, -1f, 1f, -1f, -1f, 1f, 1f, 1f))
         private val TEX = _fb(floatArrayOf(0f, 0f, 1f, 0f, 0f, 1f, 1f, 1f))

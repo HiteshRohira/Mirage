@@ -28,10 +28,10 @@ import dadb.Dadb;
  */
 final class GoogleTvSetup {
 
-    private static final String LOCAL_ADB_HOST = "127.0.0.1";
-    private static final int LOCAL_ADB_PORT = 5555;
-    private static final int CONNECT_TIMEOUT_MS = 5_000;
-    private static final int AUTH_TIMEOUT_MS = 45_000;
+    static final String LOCAL_ADB_HOST = "127.0.0.1";
+    static final int LOCAL_ADB_PORT = 5555;
+    static final int CONNECT_TIMEOUT_MS = 5_000;
+    static final int AUTH_TIMEOUT_MS = 45_000;
     private static final String SETUP_PREFS = "google_tv_setup";
     private static final String KEY_PREVIOUS_HOME = "previous_home_component";
 
@@ -198,14 +198,18 @@ final class GoogleTvSetup {
     }
 
     static Dadb connect(Context context) throws IOException {
+        return Dadb.create(LOCAL_ADB_HOST, LOCAL_ADB_PORT, keyPair(context),
+                CONNECT_TIMEOUT_MS, AUTH_TIMEOUT_MS);
+    }
+
+    /** Mirage's own debugging key, made on first use. */
+    static AdbKeyPair keyPair(Context context) throws IOException {
         File privateKey = new File(context.getNoBackupFilesDir(), "mirage_adbkey");
         File publicKey = new File(context.getNoBackupFilesDir(), "mirage_adbkey.pub");
         if (!privateKey.isFile() || !publicKey.isFile()) {
             AdbKeyPair.generate(privateKey, publicKey);
         }
-        AdbKeyPair keyPair = AdbKeyPair.read(privateKey, publicKey);
-        return Dadb.create(LOCAL_ADB_HOST, LOCAL_ADB_PORT, keyPair,
-                CONNECT_TIMEOUT_MS, AUTH_TIMEOUT_MS);
+        return AdbKeyPair.read(privateKey, publicKey);
     }
 
     private static String usefulMessage(Throwable error) {

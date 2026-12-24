@@ -27,20 +27,43 @@ final class GlassRemoteAccess {
         @Override public String pin() { return String.format(java.util.Locale.US, "%06d", random.nextInt(1000000)); }
     };
 
-    /** Current pairing state (created on first use). */
-    static PairingBook load(Context context) throws Exception { return update(context, null); }
+    /** The state as last read, and the file it came from. Immutable by
+     *  convention: callers only ever get copies of the book. */
+    private static final class Known {
+        final File file; final FileStamp stamp; final PairingBook book;
+        Known(File f, FileStamp s, PairingBook b) { file = f; stamp = s; book = b; }
+    }
+    private static volatile Known known;
+
+    /** Current pairing state (created on first use).
+     *
+     *  <p>The file stays authoritative: it is checked on every call, and a copy
+     *  in memory answers only while it is untouched since that copy was read
+     *  under the lock. Every change replaces the file, so forgetting phones in
+     *  one process revokes them in the other at once, as before. */
+    static PairingBook load(Context context) throws Exception {
+        Known k = known;
+        if (k != null && k.stamp.same(FileStamp.of(k.file))) return k.book.copy();
+        return update(context, null);
+    }
 
     /** Read, apply {@code change} and save, atomically across processes. */
     static synchronized <T> T update(Context context, Change<T> change) throws Exception {
+        known = null;
+        File path = new File(context.getNoBackupFilesDir(), FILE);
         try (java.io.RandomAccessFile lockFile = new java.io.RandomAccessFile(new File(context.getNoBackupFilesDir(), "phone-remote-access.lock"), "rw");
              java.nio.channels.FileLock lock = lockFile.getChannel().lock()) {
-            AtomicFile file = new AtomicFile(new File(context.getNoBackupFilesDir(), FILE));
+            AtomicFile file = new AtomicFile(path);
             PairingBook book;
             boolean dirty = false;
             try { book = parse(new String(file.readFully(), StandardCharsets.UTF_8)); }
             catch (java.io.FileNotFoundException e) { book = new PairingBook(RANDOM.pin()); dirty = true; }
             if (change == null) {
                 if (dirty) write(file, book);
+                else {
+                    FileStamp stamp = FileStamp.of(path);   // still under the lock
+                    if (stamp != null && stamp.settled(System.currentTimeMillis())) known = new Known(path, stamp, book.copy());
+                }
                 @SuppressWarnings("unchecked") T same = (T) book;
                 return same;
             }

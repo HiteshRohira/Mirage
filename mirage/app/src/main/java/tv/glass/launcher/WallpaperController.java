@@ -22,6 +22,8 @@ import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.nio.ByteBuffer;
+import java.nio.file.Files;
 import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
@@ -165,6 +167,9 @@ final class WallpaperController {
     private static final int FROSTED_PREVIEW_MIN_H = 68;
     private static final int FROSTED_BLUR_RADIUS = 3;
     private static final int FROSTED_BLUR_PASSES = 3;
+    private static final String PREVIEW_FILE = "wallpaper.preview";
+    private static final int PREVIEW_MAGIC = 0x4D575031; // "MWP1"
+    private static final int PREVIEW_HEADER = 28;
 
     // ── Snapshot constants ────────────────────────────────────────────────
 
@@ -288,6 +293,7 @@ final class WallpaperController {
     }
 
     private void invalidateFrostedFrame() {
+        GlassBackdrop.expire();
         Runnable invalidator = frameInvalidator;
         if (invalidator != null) invalidator.run();
     }
@@ -363,7 +369,7 @@ final class WallpaperController {
             f.delete();
         }
         if (bmp == null) return false;
-        Bitmap preview = decodeFrostedPreview(f);
+        Bitmap preview = frostedPreviewFor(f);
         front.setImageBitmap(bmp);
         front.setAlpha(1f);
         if (preview != null) replaceFrostedPreview(preview);
@@ -692,6 +698,55 @@ final class WallpaperController {
         canvas.drawBitmap(source, matrix, paint);
         return LegacyGridBlur.apply(preview,
                 FROSTED_BLUR_RADIUS, FROSTED_BLUR_PASSES);
+    }
+
+    /** The snapshot's frosted preview: as stored beside it, or made from it and
+     *  stored for next time. The stored one is tied to that exact snapshot
+     *  and preview size, so a new wallpaper or panel size makes it anew. */
+    private Bitmap frostedPreviewFor(File snapshot) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) return null;
+        int[] size = frostedPreviewSize(screenW, screenH);
+        File stored = new File(host.getFilesDir(), PREVIEW_FILE);
+        long length = snapshot.length(), modified = snapshot.lastModified();
+        Bitmap preview = readPreview(stored, size[0], size[1], length, modified);
+        if (preview != null) return preview;
+        preview = decodeFrostedPreview(snapshot);
+        if (preview == null) return null;
+        ByteBuffer bytes = ByteBuffer.allocate(PREVIEW_HEADER + size[0] * size[1] * 4);
+        bytes.putInt(PREVIEW_MAGIC).putInt(size[0]).putInt(size[1]).putLong(length).putLong(modified);
+        preview.copyPixelsToBuffer(bytes);
+        executor.execute(() -> writePreview(stored, bytes.array()));
+        return preview;
+    }
+
+    static Bitmap readPreview(File stored, int width, int height, long length, long modified) {
+        int expected = PREVIEW_HEADER + width * height * 4;
+        if (stored.length() != expected) return null;
+        try {
+            ByteBuffer bytes = ByteBuffer.wrap(Files.readAllBytes(stored.toPath()));
+            if (bytes.remaining() != expected || bytes.getInt() != PREVIEW_MAGIC
+                    || bytes.getInt() != width || bytes.getInt() != height
+                    || bytes.getLong() != length || bytes.getLong() != modified) return null;
+            Bitmap preview = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888);
+            preview.copyPixelsFromBuffer(bytes);
+            return preview;
+        } catch (IOException | OutOfMemoryError | RuntimeException ignored) {
+            return null;
+        }
+    }
+
+    private static void writePreview(File stored, byte[] bytes) {
+        File tmp = new File(stored.getPath() + ".tmp");
+        try (FileOutputStream out = new FileOutputStream(tmp)) {
+            out.write(bytes);
+            out.getFD().sync();
+        } catch (IOException ignored) {
+            //noinspection ResultOfMethodCallIgnored
+            tmp.delete();
+            return;
+        }
+        //noinspection ResultOfMethodCallIgnored
+        if (!tmp.renameTo(stored)) tmp.delete();
     }
 
     /** Decode only a tiny ARGB copy from the cold-start snapshot. The full
