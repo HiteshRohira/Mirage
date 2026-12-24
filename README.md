@@ -26,7 +26,7 @@ Mirage replaces the stock Google TV home with a calm, glass-styled launcher: a c
 ## Features
 
 - **Home and All apps.** One favourites row on Home, with large 16:9 app banners. Press Down for a full-screen grid of every app. Hold OK on an app to move, hide or inspect it.
-- **Control Center.** A glass side sheet with live tiles for Wi‑Fi, Bluetooth, AirPlay, Phone remote, Inputs and Appearance, plus a shortcut to Android settings. Open **Launcher settings → Settings trigger** in the panel to choose Tap or Hold and then assign a remote button, or restore the default Settings button.
+- **Control Center.** A glass side sheet with live tiles for Wi‑Fi, Bluetooth, AirPlay, Phone remote, Inputs and Appearance, plus a shortcut to Android settings. Open **Launcher settings → Settings trigger** in the panel to choose Tap or Hold and then assign a remote button, or restore the default Settings button. **Launcher settings → Animations** sets how things move: Smooth, Quick or Instant.
 - **Bluetooth.** Paired devices sit one click from Home, and you can connect or disconnect audio devices in the same sheet. On Android 12 and newer you can pair new devices there too.
 - **Built-in AirPlay.** iPhone, iPad and Mac can mirror the screen and stream music to the TV, and apps such as Photos and YouTube can hand video off to it. There's no separate app to install or keep alive. Video handoff depends on the sender: Safari support is still being tested, and QuickTime local-file casting isn't supported.
 - **Phone remote.** The TV serves its own remote web app on your home network, with a direction pad, playback, volume and keyboard text entry. Nothing is hosted in the cloud. See [setup](docs/PHONE-REMOTE.md).
@@ -34,12 +34,12 @@ Mirage replaces the stock Google TV home with a calm, glass-styled launcher: a c
 
 ## Download
 
-Get the signed **[1.3.2 release](https://github.com/HiteshRohira/Mirage/releases/tag/v1.3.2)**, or see [what's new](CHANGELOG.md).
+Get the signed **[1.3.3 release](https://github.com/HiteshRohira/Mirage/releases/tag/v1.3.3)**, or see [what's new](CHANGELOG.md).
 
 | Android ABI | Standalone APK | Size |
 |---|---|---:|
-| 32-bit ARM (`armeabi-v7a`) | [Download](https://github.com/HiteshRohira/Mirage/releases/download/v1.3.2/Mirage-1.3.2-armeabi-v7a-compact.apk) | 3.85 MB |
-| 64-bit ARM (`arm64-v8a`) | [Download](https://github.com/HiteshRohira/Mirage/releases/download/v1.3.2/Mirage-1.3.2-arm64-v8a-compact.apk) | 5.41 MB |
+| 32-bit ARM (`armeabi-v7a`) | [Download](https://github.com/HiteshRohira/Mirage/releases/download/v1.3.3/Mirage-1.3.3-armeabi-v7a-compact.apk) | 3.86 MB |
+| 64-bit ARM (`arm64-v8a`) | [Download](https://github.com/HiteshRohira/Mirage/releases/download/v1.3.3/Mirage-1.3.3-arm64-v8a-compact.apk) | 5.41 MB |
 
 Requires Android 8 or newer. Each APK is the complete app, so install only the one that matches your TV. Some 64-bit processors run 32-bit Android, so check rather than guess.
 
@@ -49,7 +49,7 @@ With ADB connected to your TV, check which APK it needs, then install it:
 
 ```sh
 adb shell getprop ro.product.cpu.abilist
-adb install -r Mirage-1.3.2-armeabi-v7a-compact.apk
+adb install -r Mirage-1.3.3-armeabi-v7a-compact.apk
 ```
 
 If `arm64-v8a` is listed, use the 64-bit APK. Otherwise use the 32-bit one.

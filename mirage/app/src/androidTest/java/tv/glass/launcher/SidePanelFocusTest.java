@@ -22,12 +22,13 @@ import android.widget.LinearLayout;
 import android.widget.SeekBar;
 
 import androidx.test.core.app.ActivityScenario;
-import androidx.test.ext.junit.runners.AndroidJUnit4;
 import androidx.test.filters.LargeTest;
 
+import org.junit.After;
 import org.junit.Test;
 import org.junit.Before;
 import org.junit.runner.RunWith;
+import org.junit.runners.Parameterized;
 
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
@@ -45,11 +46,21 @@ import java.util.function.Function;
  * changes are needed. The native-widget fixture has no persistence callbacks:
  * today's embedded Appearance uses a custom row navigator, while the panel's
  * Appearance contract also delegates arrows/confirm to Android widgets.
+ * Runs once for every animation level.
  */
-@RunWith(AndroidJUnit4.class)
+@RunWith(Parameterized.class)
 @LargeTest
 public class SidePanelFocusTest {
-    @Before public void useDpadFocusMode(){getInstrumentation().setInTouchMode(false);}
+    @Parameterized.Parameters(name = "{0}")
+    public static NavigationMotion.Level[] levels() { return NavigationMotion.Level.values(); }
+    @Parameterized.Parameter public NavigationMotion.Level level;
+    @Before public void useDpadFocusMode(){
+        getInstrumentation().setInTouchMode(false);
+        NavigationMotion.save(getInstrumentation().getTargetContext(), level);
+    }
+    @After public void restoreMotion() {
+        NavigationMotion.save(getInstrumentation().getTargetContext(), NavigationMotion.Level.SMOOTH);
+    }
     private static final long TIMEOUT_MS = 10_000;
     private static final int[] DIRECTIONS = {
             KeyEvent.KEYCODE_DPAD_UP, KeyEvent.KEYCODE_DPAD_DOWN,
@@ -236,9 +247,9 @@ public class SidePanelFocusTest {
                 View anchor = openControls(scenario);
                 scenario.onActivity(a -> {
                     controls(a).openAppearance();
-                    assertEquals(!NavigationMotion.INSTANT, controls(a).isTransitioning());
+                    assertEquals(!NavigationMotion.instant(), controls(a).isTransitioning());
                     if (framework) a.onBackPressed(); else press(a, KeyEvent.KEYCODE_BACK);
-                    if (!NavigationMotion.INSTANT) assertTrue("navigator stays attached until entrance completes",
+                    if (!NavigationMotion.instant()) assertTrue("navigator stays attached until entrance completes",
                             (Boolean) field(a, "embeddedSettings"));
                 });
                 awaitControls(scenario, "launcher-settings");
@@ -249,7 +260,7 @@ public class SidePanelFocusTest {
                 awaitDetail(scenario, "airplay");
                 scenario.onActivity(a -> {
                     if (framework) a.onBackPressed(); else press(a, KeyEvent.KEYCODE_BACK);
-                    assertEquals(!NavigationMotion.INSTANT, controls(a).isTransitioning());
+                    assertEquals(!NavigationMotion.instant(), controls(a).isTransitioning());
                     if (framework) a.onBackPressed(); else press(a, KeyEvent.KEYCODE_BACK);
                 });
                 await(scenario, "queued second Back closes the sheet",
@@ -258,6 +269,74 @@ public class SidePanelFocusTest {
                         +", touchMode="+anchor.isInTouchMode()+", anchorShown="+anchor.isShown()+")",
                         anchor, a.getCurrentFocus()));
             }
+        }
+    }
+
+    @Test
+    public void animationsPage_startsOnTheLevelInUse_andKeepsTheChoice() {
+        try (ActivityScenario<LauncherActivity> scenario = launch()) {
+            openControls(scenario);
+            scenario.onActivity(a -> assertTrue(controls(a).findViewWithTag("launcher-settings").performClick()));
+            awaitDetail(scenario, "launcher-settings");
+            scenario.onActivity(a -> assertTrue(controls(a).findViewWithTag("motion").performClick()));
+            awaitDetail(scenario, "motion");
+            NavigationMotion.Level[] all = NavigationMotion.Level.values();
+            NavigationMotion.Level next = all[(level.ordinal() + 1) % all.length];
+            scenario.onActivity(a -> {
+                assertEquals("motion-" + level.key, a.getCurrentFocus().getTag());
+                View row = controls(a).findViewWithTag("motion-" + next.key);
+                assertTrue(row.requestFocus());
+                press(a, KeyEvent.KEYCODE_DPAD_CENTER);
+                assertSame("choosing leaves the selection where it is", row, a.getCurrentFocus());
+                assertEquals(next, NavigationMotion.level());
+                for (NavigationMotion.Level l : all) {
+                    LinearLayout choice = controls(a).findViewWithTag("motion-" + l.key);
+                    assertEquals(l == next ? View.VISIBLE : View.INVISIBLE,
+                            choice.getChildAt(choice.getChildCount() - 1).getVisibility());
+                }
+                press(a, KeyEvent.KEYCODE_BACK);
+            });
+            awaitDetail(scenario, "launcher-settings");
+            scenario.onActivity(a -> assertEquals("motion", a.getCurrentFocus().getTag()));
+            NavigationMotion.setForTest(level);
+            NavigationMotion.load(getInstrumentation().getTargetContext());
+            assertEquals("read back from storage", next, NavigationMotion.level());
+        }
+    }
+
+    /** The home row has the selection as soon as All apps starts to leave. */
+    @Test
+    public void closingAllApps_selectsTheHomeRowAtOnce() {
+        try (ActivityScenario<LauncherActivity> scenario = launch()) {
+            for (int round = 0; round < 2; round++) {
+                scenario.onActivity(a -> call(a, "openDrawer"));
+                await(scenario, "All apps open", a -> {
+                    View drawer = (View) field(a, "drawer");
+                    return drawer.isShown() && drawer.getAlpha() == 1f && drawer.getTranslationY() == 0f
+                            && within(a.getCurrentFocus(), drawer) ? drawer : null;
+                });
+                scenario.onActivity(a -> {
+                    call(a, "closeDrawer");
+                    View drawer = (View) field(a, "drawer");
+                    assertEquals(NavigationMotion.instant() ? View.GONE : View.VISIBLE, drawer.getVisibility());
+                    assertFocusWithin(a, (View) field(a, "shelf"));
+                });
+                await(scenario, "All apps gone", a -> {
+                    View shelf = (View) field(a, "shelf");
+                    return ((View) field(a, "drawer")).getVisibility() == View.GONE && shelf.getAlpha() == 1f
+                            && within(a.getCurrentFocus(), shelf) ? shelf : null;
+                });
+            }
+        }
+    }
+
+    private static void call(LauncherActivity a, String name) {
+        try {
+            Method m = LauncherActivity.class.getDeclaredMethod(name);
+            m.setAccessible(true);
+            m.invoke(a);
+        } catch (ReflectiveOperationException error) {
+            throw new AssertionError(error);
         }
     }
 
@@ -335,8 +414,8 @@ public class SidePanelFocusTest {
                 assertDeviceEdgesDelivered(a);
                 press(a, KeyEvent.KEYCODE_DPAD_DOWN);
                 press(a, KeyEvent.KEYCODE_DPAD_CENTER);
-                assertEquals("exercise an active slide", !NavigationMotion.INSTANT, field(controls(a), "sliding"));
-                if (!NavigationMotion.INSTANT) assertDeviceEdgesDelivered(a);
+                assertEquals("exercise an active slide", !NavigationMotion.instant(), field(controls(a), "sliding"));
+                if (!NavigationMotion.instant()) assertDeviceEdgesDelivered(a);
             });
             awaitDetail(scenario, "airplay");
             scenario.onActivity(SidePanelFocusTest::assertDeviceEdgesDelivered);

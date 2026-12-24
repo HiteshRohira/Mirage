@@ -263,13 +263,29 @@ public class SettingsKeyTest {
             inst.runOnMainSync(()->assertTrue(ControlCenterShortcut.press(KeyEvent.KEYCODE_BACK)));
             awaitTrue("Back closed it",()->ControlCenterOverlay.focused()==null);
             // Closing must leave it as ready as before, on its first page.
-            SystemClock.sleep(400);
-            inst.runOnMainSync(()->ControlCenterOverlay.toggle());
-            awaitTrue("It opens again",()->ControlCenterOverlay.focused()!=null);
-            inst.runOnMainSync(()->assertTrue(ControlCenterOverlay.toggleShowing()));
+            for(NavigationMotion.Level level:NavigationMotion.Level.values()) {
+                SystemClock.sleep(400);
+                View[] sheet={null};
+                inst.runOnMainSync(()->{
+                    NavigationMotion.setForTest(level);
+                    ControlCenterOverlay.motionChanged();
+                    ControlCenterOverlay.toggle();
+                });
+                awaitTrue("It opens again, "+level,()->ControlCenterOverlay.focused()!=null);
+                awaitTrue("It is all there, "+level,()->{
+                    sheet[0]=(View)panel(ControlCenterOverlay.focused()).findViewWithTag("network").getParent().getParent().getParent();
+                    return sheet[0].getAlpha()==1f && sheet[0].getTranslationX()==0f
+                            && panel(ControlCenterOverlay.focused()).getBackground().getAlpha()==AmbientBackgroundView.SCRIM;
+                });
+                inst.runOnMainSync(()->assertTrue(ControlCenterOverlay.toggleShowing()));
+                SystemClock.sleep(200);
+                assertEquals("Waits as the first picture of the next entrance, "+level,
+                        level==NavigationMotion.Level.INSTANT?1f:0f,sheet[0].getAlpha(),0f);
+            }
             SystemClock.sleep(400);
             home.onActivity(a->assertTrue("Original task regained focus",a.hasWindowFocus()));
         } finally {
+            NavigationMotion.setForTest(NavigationMotion.Level.SMOOTH);
             ControlCenterShortcut.reset(context);
             shell(automation,previous==null?"settings delete secure enabled_accessibility_services":"settings put secure enabled_accessibility_services "+previous);
             shell(automation,enabled==null?"settings delete secure accessibility_enabled":"settings put secure accessibility_enabled "+enabled);

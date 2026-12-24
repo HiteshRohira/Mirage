@@ -42,7 +42,7 @@ final class LiquidGlassDrawable extends Drawable {
     private static final int SELECTED_FILL = 0xFFF2F1F4;
     /** Top-to-bottom hairline for panels and surfaces; rows have none. */
     private static final int[] RIM = {0x38FFFFFF, 0x14FFFFFF};
-    private static final long BACKDROP_FADE_MS = NavigationMotion.ms(180);
+    private static final int BACKDROP_FADE_MS = 180;
 
     private Style style;
     private final float radius;
@@ -105,6 +105,9 @@ final class LiquidGlassDrawable extends Drawable {
         invalidateSelf();
     }
 
+    /** The backdrop was there before the sheet: show it whole from the start. */
+    void skipBackdropFade() { backdropShownAt = 0; }
+
     @Override protected void onBoundsChange(Rect b) {
         super.onBoundsChange(b);
         rim.setShader(b.isEmpty() || !hasRim() ? null : new LinearGradient(0f, b.top, 0f, b.bottom,
@@ -131,7 +134,8 @@ final class LiquidGlassDrawable extends Drawable {
         if (style == Style.PANEL) {
             fillAlpha = PANEL_ALPHA;
             if (backdrop != null && host != null) {
-                float t = NavigationMotion.INSTANT ? 1f : Math.min(1f, (SystemClock.uptimeMillis() - backdropShownAt) / (float) BACKDROP_FADE_MS);
+                int fade = NavigationMotion.ms(BACKDROP_FADE_MS);
+                float t = fade == 0 ? 1f : Math.min(1f, (SystemClock.uptimeMillis() - backdropShownAt) / (float) fade);
                 // Align the capture with the screen. The resting position is
                 // used, so the short slide-in moves the blur with the sheet.
                 host.getLocationInWindow(location);

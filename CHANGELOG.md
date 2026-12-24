@@ -1,5 +1,9 @@
 # Changelog
 
+## [1.3.3] — 2026-12-24
+
+- Animations are back, and you choose how much of them you want: Control Center → Launcher settings → Animations. Smooth is the full slides and fades, Quick plays them in half the time, and Instant turns them off.
+
 ## [1.3.2] — 2026-12-24
 
 - Everything answers in the next picture on the screen: moving between apps, All apps, Control Center and Bluetooth no longer slide or fade into place.

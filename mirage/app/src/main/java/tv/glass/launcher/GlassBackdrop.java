@@ -47,8 +47,10 @@ final class GlassBackdrop {
      *  showing at that point. Call while the sheet is still hidden (the copy
      *  is of the last drawn frame) so the capture shows only what is behind. */
     static void captureFor(Context context, View sheet) {
-        if (NavigationMotion.INSTANT && latest != null && owner.get() == context) {
+        if (latest != null && owner.get() == context) {
             attach(sheet);
+            Drawable ready = sheet.getBackground();
+            if (ready instanceof LiquidGlassDrawable) ((LiquidGlassDrawable) ready).skipBackdropFade();
             return;
         }
         target = new WeakReference<>(sheet);

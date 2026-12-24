@@ -49,7 +49,9 @@ final class ControlCenterSheet {
     ControlCenterPanel controls() { return controls; }
     void prepare() { controls.prepare(); }
     /** Lay out and draw the main page without keeping it up to date. */
-    void arm() { controls.show(null, "network", true); }
+    void arm() { controls.arm(); }
+    /** The armed page is on screen from now on. */
+    void enter() { controls.enter(); resume(); }
 
     /** Show the main page, or go straight to {@code page}. */
     void show(String page) {

@@ -539,8 +539,8 @@ public class LauncherCustomizationTest {
                 invoke(activity, "applyDrawerBlur",
                         new Class<?>[] {boolean.class}, true);
                 assertEquals(View.VISIBLE, layer.getVisibility());
-                assertEquals(NavigationMotion.INSTANT ? 1f : 0f, layer.getAlpha(), 0.01f);
-                if (!NavigationMotion.INSTANT) assertEquals(NavigationMotion.SURFACE_DURATION_MS,
+                assertEquals(NavigationMotion.instant() ? 1f : 0f, layer.getAlpha(), 0.01f);
+                if (!NavigationMotion.instant()) assertEquals(NavigationMotion.ms(220),
                         layer.animate().getDuration());
             });
 

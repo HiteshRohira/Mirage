@@ -1,7 +1,10 @@
 package tv.glass.launcher;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertTrue;
 
+import org.junit.After;
 import org.junit.Test;
 
 public class NavigationMotionTest {
@@ -20,9 +23,26 @@ public class NavigationMotionTest {
         assertEquals(0f, NavigationMotion.surfaceOffsetY(700f, 400f, 0), 0.001f);
     }
 
+    @After
+    public void restore() { NavigationMotion.setForTest(NavigationMotion.Level.SMOOTH); }
+
     @Test
-    public void selectionAndSurfacesLandWithoutTravel() {
-        assertEquals(0, NavigationMotion.SURFACE_DURATION_MS);
-        assertEquals(0, NavigationMotion.GRID_FOCUS_DURATION_MS);
+    public void eachLevelScalesEveryLength() {
+        assertEquals(220, NavigationMotion.ms(220));
+        assertFalse(NavigationMotion.instant());
+        NavigationMotion.setForTest(NavigationMotion.Level.QUICK);
+        assertEquals(110, NavigationMotion.ms(220));
+        assertFalse(NavigationMotion.instant());
+        NavigationMotion.setForTest(NavigationMotion.Level.INSTANT);
+        assertEquals(0, NavigationMotion.ms(220));
+        assertTrue(NavigationMotion.instant());
+    }
+
+    @Test
+    public void anUnknownOrMissingChoiceIsSmooth() {
+        assertEquals(NavigationMotion.Level.SMOOTH, NavigationMotion.Level.of(null));
+        assertEquals(NavigationMotion.Level.SMOOTH, NavigationMotion.Level.of("faster"));
+        for (NavigationMotion.Level l : NavigationMotion.Level.values())
+            assertEquals(l, NavigationMotion.Level.of(l.key));
     }
 }
