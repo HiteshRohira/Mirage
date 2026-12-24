@@ -57,6 +57,9 @@ import io.github.jqssun.airplay.renderer.AudioRenderer
 import io.github.jqssun.airplay.renderer.VideoRenderer
 import java.net.NetworkInterface
 import java.security.SecureRandom
+import java.util.concurrent.Executors
+import java.util.concurrent.RejectedExecutionException
+import java.util.concurrent.atomic.AtomicInteger
 import kotlin.math.abs
 import kotlin.math.pow
 import kotlin.math.roundToInt
@@ -64,6 +67,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.filter
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.flow.updateAndGet
 import kotlinx.coroutines.launch
 
@@ -109,6 +113,12 @@ class AirPlayService : LifecycleService(), RaopCallbackHandler, LogListener {
 
     private val _audioOnly = MutableStateFlow(false)
     val audioOnly = _audioOnly.asStateFlow()
+
+    /** A sender's sound stream is running; [_musicStream] when it came without a picture. */
+    @Volatile private var _audioStream = false
+    @Volatile private var _musicStream = false
+    /** Music ended for good, not just between two songs. */
+    private val _musicOver = Runnable { if (!_audioStream) _setAudioOnly(false) }
 
     private val _videoPlaybackActive = MutableStateFlow(false)
     val videoPlaybackActive = _videoPlaybackActive.asStateFlow()
@@ -172,7 +182,10 @@ class AirPlayService : LifecycleService(), RaopCallbackHandler, LogListener {
     var dacpController: DacpController? = null
         private set
     private val _mainHandler = Handler(Looper.getMainLooper())
-    @Volatile private var _coverArtBytes: ByteArray? = null
+    /** Artwork is decoded here: on the thread that brings it, sound would wait. */
+    private val _coverDecoder = Executors.newSingleThreadExecutor { Thread(it, "AirPlayCover") }
+    /** Counts the artwork received; only the newest is shown. */
+    private val _coverSeq = AtomicInteger()
     private var mediaSession: MediaSessionCompat? = null
     private var mediaReceiver: BroadcastReceiver? = null
     private var volumeReceiver: BroadcastReceiver? = null
@@ -744,12 +757,11 @@ class AirPlayService : LifecycleService(), RaopCallbackHandler, LogListener {
         _videoPlaybackInfo.value = VideoPlaybackInfo()
         _lastVideoPollAt = 0
         _videoPollSuppressed = false
-        _coverArtBytes = null
-        _trackInfo.value = TrackInfo()
-        _positionMs.value = 0
-        _durationMs.value = 0
+        _clearTrack()
         _serverState.value = ServerState.STOPPED
         _connectionCount.value = 0
+        _mainHandler.removeCallbacks(_forgetPin)
+        if (_lastPin != null) clearPin()
         _clientVol = null
         _clientVolDriveEnd()
         _applyClientVol()
@@ -833,6 +845,7 @@ class AirPlayService : LifecycleService(), RaopCallbackHandler, LogListener {
         dacpController = null
         mediaSession?.release()
         mediaSession = null
+        _coverDecoder.shutdownNow()
         super.onDestroy()
     }
 
@@ -859,6 +872,7 @@ class AirPlayService : LifecycleService(), RaopCallbackHandler, LogListener {
         _videoPlaybackAspect.value = 16f / 9f
         _videoPlaybackSize.value = null
         _videoTitle.value = ""
+        if (!_audioStream) _setAudioOnly(false)
         _videoPlaybackActive.value = true
         airPlayVideoPlayer.play(location, startPositionSeconds)
         // claim media-button routing for keys that arrive as media-session events
@@ -877,6 +891,9 @@ class AirPlayService : LifecycleService(), RaopCallbackHandler, LogListener {
     override fun onVideoStop() = _endVideoPlayback("AirPlay Video stopped")
 
     override fun onAudioFormat(ct: Int, spf: Int, usingScreen: Boolean) {
+        _mainHandler.removeCallbacks(_musicOver)
+        _audioStream = true
+        _musicStream = !usingScreen
         if (!usingScreen) _showPlayerOnce()
         clearPin()
         audioRenderer.start()
@@ -944,6 +961,9 @@ class AirPlayService : LifecycleService(), RaopCallbackHandler, LogListener {
         if (idx != cur) {
             _pendingServerVolEchoes++
             audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, idx, 0)
+            // Fixed volume (HDMI, optical): no change, so no broadcast to wait for.
+            // Waiting made the receiver ignore the remote's next volume press.
+            if (audioManager.getStreamVolume(AudioManager.STREAM_MUSIC) == cur) _pendingServerVolEchoes--
         }
     }
 
@@ -1012,10 +1032,7 @@ class AirPlayService : LifecycleService(), RaopCallbackHandler, LogListener {
             _audioOnly.value = false
             _lastVideoPollAt = 0
             _videoPollSuppressed = false
-            _coverArtBytes = null
-            _trackInfo.value = TrackInfo()
-            _positionMs.value = 0
-            _durationMs.value = 0
+            _clearTrack()
             dacpController?.reset()
             _clientVol = null
             _mainHandler.post {
@@ -1033,6 +1050,10 @@ class AirPlayService : LifecycleService(), RaopCallbackHandler, LogListener {
                 _mainHandler.postDelayed(_networkRestart, NETWORK_RESTART_DEBOUNCE_MS)
             }
         }
+        if (count == 0 && _lastPin != null) {
+            _mainHandler.removeCallbacks(_forgetPin)
+            _mainHandler.postDelayed(_forgetPin, PIN_KEEP_MS)
+        }
         log("Sender disconnected ($count)")
     }
 
@@ -1041,6 +1062,7 @@ class AirPlayService : LifecycleService(), RaopCallbackHandler, LogListener {
     }
 
     override fun onDisplayPin(pin: String) {
+        _mainHandler.removeCallbacks(_forgetPin)
         if (_lastPin != pin) _playerShown = false
         _showPlayerOnce()
         if (_lastPin == pin) return
@@ -1051,18 +1073,23 @@ class AirPlayService : LifecycleService(), RaopCallbackHandler, LogListener {
 
     override fun onMetadata(data: ByteArray) {
         val map = DmapParser.parse(data)
-        val info = TrackInfo.fromDmap(map, _trackInfo.value.coverArt)
-        _trackInfo.value = info
+        val info = _trackInfo.updateAndGet { TrackInfo.fromDmap(map, it.coverArt) }
         if (info.durationMs > 0) _durationMs.value = info.durationMs
         _updateMediaMetadata()
         log("Track: ${info.artist} - ${info.title}")
     }
 
     override fun onCoverArt(data: ByteArray) {
-        val bmp = _decodeCoverArt(data) ?: return
-        _coverArtBytes = data
-        _trackInfo.value = _trackInfo.value.copy(coverArt = bmp)
-        _updateMediaMetadata()
+        val seq = _coverSeq.incrementAndGet()
+        try {
+            _coverDecoder.execute {
+                if (seq != _coverSeq.get()) return@execute
+                val bmp = _decodeCoverArt(data) ?: return@execute
+                if (seq != _coverSeq.get()) return@execute
+                _trackInfo.update { it.copy(coverArt = bmp) }
+                _updateMediaMetadata()
+            }
+        } catch (_: RejectedExecutionException) { }   // the service is going away
     }
 
     /** Sender-supplied artwork, downsampled to at most ~1024 px so a huge image
@@ -1097,6 +1124,11 @@ class AirPlayService : LifecycleService(), RaopCallbackHandler, LogListener {
 
     override fun onAudioTeardown() {
         _setPlaying(false)
+        _audioStream = false
+        // Without this the empty music screen stayed until the sender was gone,
+        // and with it the locks that keep the TV and its Wi-Fi awake.
+        _mainHandler.removeCallbacks(_musicOver)
+        if (_musicStream) _mainHandler.postDelayed(_musicOver, MUSIC_GAP_MS) else _setAudioOnly(false)
     }
 
     override fun onDacpId(dacpId: String, activeRemote: String) {
@@ -1114,7 +1146,14 @@ class AirPlayService : LifecycleService(), RaopCallbackHandler, LogListener {
         // there: when a phone vanishes, UxPlay reports the connection gone
         // before it stops the mirror thread, and this would start an audio
         // session that nothing ever ends.
-        _setAudioOnly(!running && _connectionCount.value > 0)
+        _setAudioOnly(!running && _connectionCount.value > 0 && _audioStream && !_videoPlaybackActive.value)
+    }
+
+    private fun _clearTrack() {
+        _coverSeq.incrementAndGet()
+        _trackInfo.value = TrackInfo()
+        _positionMs.value = 0
+        _durationMs.value = 0
     }
 
     private fun _setAudioOnly(audioOnly: Boolean) {
@@ -1125,10 +1164,7 @@ class AirPlayService : LifecycleService(), RaopCallbackHandler, LogListener {
             log("Audio mode")
         } else if (!audioOnly && prev) {
             mediaSession?.isActive = false
-            _coverArtBytes = null
-            _trackInfo.value = TrackInfo()
-            _positionMs.value = 0
-            _durationMs.value = 0
+            _clearTrack()
             _updateMediaNotification()
             log("Mirror mode")
         }
@@ -1221,6 +1257,10 @@ class AirPlayService : LifecycleService(), RaopCallbackHandler, LogListener {
     private var _lastVideoStatePosMs = 0L
     private var _lastVideoStateAtMs = 0L
 
+
+    /** The sender left without entering the code. It may come back for it, but
+     *  not for ever: the card keeps the screen on. */
+    private val _forgetPin = Runnable { if (_connectionCount.value == 0 && _lastPin != null) clearPin() }
 
     private fun clearPin() {
         _lastPin = null
@@ -1421,6 +1461,9 @@ class AirPlayService : LifecycleService(), RaopCallbackHandler, LogListener {
         // shared with dpad/double-tap seeks
         const val VIDEO_SEEK_STEP_MS = 10_000L
         const val VIDEO_POLL_PENDING_TIMEOUT_MS = 3_000L
+
+        private const val PIN_KEEP_MS = 30_000L
+        private const val MUSIC_GAP_MS = 5_000L
 
         private const val COVER_ART_MAX_PX = 1024
 

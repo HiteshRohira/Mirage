@@ -30,6 +30,8 @@ static int failures;
 
 static volatile int running;
 static void on_running(void *cls, bool on) { running = on; }
+static volatile int frames, broken;
+static void on_frame(void *cls, raop_ntp_t *n, video_decode_struct *v) { frames++; broken += v->data[0] != 0; }
 static void log_cb(void *cls, int level, const char *msg) { }
 
 static int dial(unsigned short port) {
@@ -49,6 +51,7 @@ int main(void) {
     logger_set_callback(logger, log_cb, NULL);
     raop_callbacks_t cbs = { 0 };
     cbs.mirror_video_running = on_running;
+    cbs.video_process = on_frame;
     unsigned char key[16] = { 0 };
     raop_rtp_mirror_t *m = raop_rtp_mirror_init(logger, &cbs, NULL, "127.0.0.1", 4, key);
     CHECK(m, "init");
@@ -69,6 +72,24 @@ int main(void) {
         usleep(60000);
         raop_rtp_mirror_stop(m);
         CHECK(!running, "round %d: still running after stop", round);
+    }
+    {   /* Frames of 0 to 9 bytes: too short for a length, a unit without a
+         * first byte, one that is longer than the frame, a good one (patch 0035). */
+        static const unsigned char body[][9] = { {0}, {0}, {0,0}, {0,0,0}, {0,0,0,0}, {0,0,0,1,0x61}, {0,0,0,9,0x61},
+                                                 {0,0,0,1,0x61,0,0,0}, {0,0,0,0,0,0,0,1,0x61} };
+        static const int length[] = { 0, 1, 2, 3, 4, 5, 5, 8, 9 };
+        unsigned short port = 0;
+        raop_rtp_mirror_start(m, &port, 0);
+        int fd = dial(port);
+        for (int i = 0; i < 9; i++) {
+            unsigned char packet[128 + 9] = { length[i] };
+            memcpy(packet + 128, body[i], length[i]);
+            send(fd, packet, 128 + length[i], 0);
+        }
+        for (int i = 0; frames < 8 && i < 100; i++) usleep(10000);
+        CHECK(frames == 8 && broken == 5, "short frames: %d arrived, %d marked", frames, broken);
+        close(fd);
+        raop_rtp_mirror_stop(m);
     }
     CHECK(open_fds() == before, "sockets left open: %d", open_fds() - before);
     raop_rtp_mirror_destroy(m);

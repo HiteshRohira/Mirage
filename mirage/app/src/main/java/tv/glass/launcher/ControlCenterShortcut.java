@@ -5,9 +5,12 @@ import android.content.Intent;
 import android.content.SharedPreferences;
 import android.os.SystemClock;
 import android.util.SparseArray;
+import android.view.InputDevice;
+import android.view.KeyCharacterMap;
 import android.view.KeyEvent;
 import android.view.View;
 import android.view.ViewConfiguration;
+import android.view.inputmethod.BaseInputConnection;
 
 import java.lang.ref.WeakReference;
 
@@ -71,6 +74,37 @@ final class ControlCenterShortcut {
     static boolean hasFocusedCapture() {
         View window = captureWindow.get();
         return window != null && window.isShown() && window.hasWindowFocus();
+    }
+
+    private static WeakReference<LauncherActivity> launcher = new WeakReference<>(null);
+    static void setLauncher(LauncherActivity activity) { launcher = new WeakReference<>(activity); }
+
+    /** Whether {@link #toggle} works without starting an activity. Any thread. */
+    static boolean canToggleHere() {
+        return ControlCenterOverlay.isReady() || hasFocusedLauncher() && launcher.get() != null;
+    }
+
+    /** Opens Control Center over whatever is on screen, or closes it. */
+    static void toggle(Context context) {
+        FrameNow.soon();
+        if (ControlCenterActivity.closeShowing()) return;
+        LauncherActivity home = launcher.get();
+        if (home != null && hasFocusedLauncher()) { home.toggleControlCenterFromOutside(); return; }
+        if (!ControlCenterOverlay.toggle()) open(context);
+    }
+
+    /** Presses a key in Mirage's own window, the way a keyboard on the screen
+     *  does; false if another app, or the system, has the keys. */
+    static boolean press(int code) {
+        View target = ControlCenterOverlay.focused();
+        if (target == null && hasFocusedLauncher()) target = launcherWindow.get();
+        if (target == null) return false;
+        BaseInputConnection keys = new BaseInputConnection(target, false);
+        long now = SystemClock.uptimeMillis();
+        for (int action : new int[] {KeyEvent.ACTION_DOWN, KeyEvent.ACTION_UP})
+            keys.sendKeyEvent(new KeyEvent(now, now, action, code, 0, 0,
+                    KeyCharacterMap.VIRTUAL_KEYBOARD, 0, 0, InputDevice.SOURCE_KEYBOARD));
+        return true;
     }
 
     static void open(Context context) {

@@ -271,7 +271,6 @@ public class LauncherCustomizationTest {
                 press(activity, KeyEvent.KEYCODE_BACK);
                 ControlCenterPanel controls = (ControlCenterPanel) field(activity, "controlCenter");
                 assertTrue(controls.isDetailVisible("appearance"));
-                press(activity, KeyEvent.KEYCODE_BACK);   // Apps -> Appearance
                 press(activity, KeyEvent.KEYCODE_BACK);
                 assertTrue(controls.isDetailVisible("launcher-settings"));
                 press(activity, KeyEvent.KEYCODE_BACK);
@@ -282,7 +281,7 @@ public class LauncherCustomizationTest {
             });
             scenario.onActivity(activity -> press(activity, KeyEvent.KEYCODE_BACK));
             awaitValue(scenario, "Home without the dim layer", activity ->
-                    !((View) field(activity, "controlCenter")).isShown()
+                    !((ControlCenterPanel) field(activity, "controlCenter")).isVisible()
                             && !((View) field(activity, "overlayBackdrop")).isShown() ? activity : null);
         }
     }
@@ -540,8 +539,8 @@ public class LauncherCustomizationTest {
                 invoke(activity, "applyDrawerBlur",
                         new Class<?>[] {boolean.class}, true);
                 assertEquals(View.VISIBLE, layer.getVisibility());
-                assertEquals(0f, layer.getAlpha(), 0.01f);
-                assertEquals(NavigationMotion.SURFACE_DURATION_MS,
+                assertEquals(NavigationMotion.INSTANT ? 1f : 0f, layer.getAlpha(), 0.01f);
+                if (!NavigationMotion.INSTANT) assertEquals(NavigationMotion.SURFACE_DURATION_MS,
                         layer.animate().getDuration());
             });
 

@@ -250,6 +250,7 @@ public class SettingsKeyTest {
                 a.onBackPressed();
                 assertFalse(embedded.isVisible());
             });
+            awaitTrue("Control Center is ready over other apps",ControlCenterOverlay::isReady);
             inst.runOnMainSync(()->{
                 AttachedService service=new AttachedService();
                 // Model the service callback when another app owns focus.
@@ -258,20 +259,50 @@ public class SettingsKeyTest {
                 assertTrue(service.onKeyEvent(event(100,100,KeyEvent.ACTION_DOWN,KeyEvent.KEYCODE_PROG_RED,0,0)));
                 assertTrue(service.onKeyEvent(event(100,105,KeyEvent.ACTION_UP,KeyEvent.KEYCODE_PROG_RED,0,0)));
             });
-            java.util.concurrent.atomic.AtomicReference<ControlCenterActivity> overlay=new java.util.concurrent.atomic.AtomicReference<>();
-            deadline=SystemClock.uptimeMillis()+5000;
-            while(SystemClock.uptimeMillis()<deadline && overlay.get()==null) {
-                inst.runOnMainSync(()->{for(android.app.Activity a:androidx.test.runner.lifecycle.ActivityLifecycleMonitorRegistry.getInstance().getActivitiesInStage(androidx.test.runner.lifecycle.Stage.RESUMED))if(a instanceof ControlCenterActivity)overlay.set((ControlCenterActivity)a);});
-                if(overlay.get()==null)SystemClock.sleep(100);
-            }
-            assertNotNull("Custom shortcut callback opened the overlay",overlay.get());
-            inst.runOnMainSync(()->press(overlay.get(),KeyEvent.KEYCODE_BACK));
+            awaitTrue("Custom shortcut callback opened the overlay",()->ControlCenterOverlay.focused()!=null);
+            inst.runOnMainSync(()->assertTrue(ControlCenterShortcut.press(KeyEvent.KEYCODE_BACK)));
+            awaitTrue("Back closed it",()->ControlCenterOverlay.focused()==null);
+            // Closing must leave it as ready as before, on its first page.
+            SystemClock.sleep(400);
+            inst.runOnMainSync(()->ControlCenterOverlay.toggle());
+            awaitTrue("It opens again",()->ControlCenterOverlay.focused()!=null);
+            inst.runOnMainSync(()->assertTrue(ControlCenterOverlay.toggleShowing()));
             SystemClock.sleep(400);
             home.onActivity(a->assertTrue("Original task regained focus",a.hasWindowFocus()));
         } finally {
             ControlCenterShortcut.reset(context);
             shell(automation,previous==null?"settings delete secure enabled_accessibility_services":"settings put secure enabled_accessibility_services "+previous);
             shell(automation,enabled==null?"settings delete secure accessibility_enabled":"settings put secure accessibility_enabled "+enabled);
+        }
+    }
+    private static void awaitTrue(String what,java.util.concurrent.Callable<Boolean> now)throws Exception {
+        long deadline=SystemClock.uptimeMillis()+8000;
+        boolean[] is={false};
+        while(!is[0] && SystemClock.uptimeMillis()<deadline) {
+            getInstrumentation().runOnMainSync(()->{try{is[0]=now.call();}catch(Exception e){throw new RuntimeException(e);}});
+            if(!is[0])SystemClock.sleep(50);
+        }
+        assertTrue(what,is[0]);
+    }
+    /** Closed, the sheet stays drawn beside the screen; nothing may reach it there. */
+    @Test public void closedSheet_isOutOfReach()throws Exception {
+        try(ActivityScenario<LauncherActivity> home=ActivityScenario.launch(LauncherActivity.class)) {
+            awaitSheet(home,null,false);
+            for(int i=0;i<3;i++) {
+                home.onActivity(a->a.toggleControlCenterFromOutside());
+                home.onActivity(a->{
+                    ControlCenterPanel p=panel(a.getWindow().getDecorView());
+                    assertTrue(p.isVisible());
+                    assertNotNull("a tile has the focus",p.findFocus());
+                    assertEquals(0f,p.getTranslationX(),0f);
+                    a.toggleControlCenterFromOutside();
+                    assertFalse(p.isVisible());
+                    assertNull("no focus is left in it",p.findFocus());
+                    assertTrue("off the screen",p.getTranslationX()>=a.getWindow().getDecorView().getWidth());
+                    assertEquals(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS,p.getImportantForAccessibility());
+                    assertTrue("nothing in it can be reached",p.getFocusables(View.FOCUS_DOWN).isEmpty());
+                });
+            }
         }
     }
     /** What the phone remote's Controls button runs on the TV. */

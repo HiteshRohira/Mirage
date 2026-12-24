@@ -223,8 +223,8 @@ public class LauncherActivity extends Activity {
     // Bumped 130 -> 150 ms so the bounce has enough frames to be perceived
     // (at 130 ms the spring barely registered on 60 Hz panels). Still well
     // under the 200 ms threshold where animations start to feel sluggish.
-    private static final int    FOCUS_DUR_MS   = 150;
-    private static final int    UNFOCUS_DUR_MS = 100;
+    private static final int    FOCUS_DUR_MS   = NavigationMotion.ms(150);
+    private static final int    UNFOCUS_DUR_MS = NavigationMotion.ms(100);
     // Compositor-level alpha for every non-selected card while the context
     // menu is open. Applying the property to all attached cards in one UI
     // transaction keeps the dim transition on one frame at every grid density.
@@ -367,7 +367,7 @@ public class LauncherActivity extends Activity {
     private boolean            btOn        = false;
     private boolean            btConnected = false;
     private String bluetoothSummaryCache="On";
-    private android.bluetooth.BluetoothAdapter btAdapter = null;
+    private volatile android.bluetooth.BluetoothAdapter btAdapter = null;
     private BluetoothPanel btPanel = null;
     /** True once {@link PackageManager#FEATURE_BLUETOOTH} is confirmed; cached
      *  so the per-resume state refresh and the layout gate agree. */
@@ -406,6 +406,26 @@ public class LauncherActivity extends Activity {
             alignInk(selectedAppName);
         }
         if(ambientBackground!=null)ambientBackground.select(bitmap);
+        prepareBackdropSoon();
+    }
+
+    /** Once Home has been still for a moment, blur what a sheet would cover,
+     *  so the glass is complete in the first frame a sheet appears in. */
+    private void prepareBackdropSoon() {
+        if (uiPaused) return;
+        uiHandler.removeCallbacks(prepareBackdrop);
+        uiHandler.postDelayed(prepareBackdrop, 500);
+    }
+    private final Runnable prepareBackdrop = this::prepareBackdropNow;
+    private void prepareBackdropNow() {
+        AppDrawer d = drawer;
+        if (destroyed || uiPaused || !hasWindowFocus() || idleHideActive || anyOverlayLogicallyOpen()
+                || (d != null && d.getVisibility() == View.VISIBLE)
+                || (controlCenter != null && controlCenter.isVisible())
+                || (btPanel != null && btPanel.isVisible())
+                || (menuOverlay != null && menuOverlay.getVisibility() == View.VISIBLE)) return;
+        GlassBackdrop.prepare(this);
+        if (ambientBackground != null) ambientBackground.prepareCover();
     }
 
     /** Shift a heading so the ink of its first letter, not the blank the font
@@ -479,7 +499,7 @@ public class LauncherActivity extends Activity {
                 public void shown(boolean visible) {
                     restoreToolbarHomeSelection();
                     if(ringView!=null)ringView.setVisibility(View.INVISIBLE);
-                    setHomeUnderSheet(visible);
+                    coverHome(visible);
                     // Closed by a click beside the sheet: still apply layout changes.
                     if (!visible) hideSettingsPanel();
                 }
@@ -494,6 +514,11 @@ public class LauncherActivity extends Activity {
         controlCenter.show(anchor,key,animate);
     }
 
+    /** The phone's Controls button, with Home in front. */
+    void toggleControlCenterFromOutside() {
+        if (!anyOverlayLogicallyOpen()) toggleControlCenter();
+    }
+
     private void toggleControlCenter() {
         if (embeddedSettings && controlCenter != null && controlCenter.isDetailVisible("appearance")) {
             hideSettingsPanel();
@@ -506,10 +531,50 @@ public class LauncherActivity extends Activity {
 
     /** Every side sheet sits on the same quiet Home: the shelf dims, and the
      *  toolbar fades out so its icons don't show through the glass. */
-    private void setHomeUnderSheet(boolean covered) {
-        if (toolbarCapsule != null) toolbarCapsule.animate().alpha(covered ? 0f : 1f).setDuration(150).start();
-        if (shelf != null) shelf.animate().alpha(covered ? .66f : 1f).setDuration(150).start();
-        if (selectedAppName != null) selectedAppName.animate().alpha(covered ? .66f : 1f).setDuration(150).start();
+    private void setHomeUnderSheet(boolean covered) { setHomeUnderSheet(covered, 1f); }
+
+    /** Home while Control Center covers it. Over the ambient light, each part
+     *  is drawn as dark as the scrim would make it and nothing is drawn where
+     *  the sheet hides it, so the sheet is on the panel one refresh sooner. */
+    private void coverHome(boolean covered) {
+        boolean cheap = NavigationMotion.INSTANT && ambientBackgroundEnabled && !systemWallpaper
+                && root != null && root.getWidth() > 0 && root.getLayoutDirection() == View.LAYOUT_DIRECTION_LTR
+                && shelf != null && ambientBackground != null;
+        float through = covered && cheap ? 1f - AmbientBackgroundView.SCRIM / 255f : 1f;
+        setHomeUnderSheet(covered, through);
+        if (clockView != null) clockView.setAlpha(through);
+        if (covered && cheap) {
+            FrameLayout.LayoutParams at = NativeTheme.sheetParams(this);
+            int w = root.getWidth(), h = root.getHeight(), corner = NativeTheme.px(this, NativeTheme.R_SHEET);
+            int left = w - at.getMarginEnd() - at.width;
+            Rect hidden = new Rect(left + corner, at.topMargin + corner,
+                    left + at.width - corner, h - at.bottomMargin - corner);
+            int band = shelf.getTop() - NativeTheme.px(this, 6);
+            ambientBackground.cover(hidden, band);
+            controlCenter.scrimOnly(new Rect(0, band, hidden.left, h));
+            shelf.setClipBounds(new Rect(0, -h, hidden.left - shelf.getLeft(), h));
+        } else {
+            if (ambientBackground != null) ambientBackground.uncover();
+            if (controlCenter != null) controlCenter.scrimOnly(null);
+            if (shelf != null) shelf.setClipBounds(null);
+        }
+    }
+
+    /** The tray moved or the background changed while Control Center is open. */
+    private void recoverHome() {
+        if (controlCenter != null && controlCenter.isVisible()) coverHome(true);
+    }
+
+    private void setHomeUnderSheet(boolean covered, float through) {
+        if (!covered) prepareBackdropSoon();
+        fadeTo(toolbarCapsule, covered ? 0f : 1f);
+        fadeTo(shelf, covered ? .66f : 1f);
+        fadeTo(selectedAppName, covered ? .66f * through : 1f);
+    }
+    private static void fadeTo(View v, float alpha) {
+        if (v == null) return;
+        if (NavigationMotion.INSTANT) { v.animate().cancel(); v.setAlpha(alpha); }
+        else v.animate().alpha(alpha).setDuration(150).start();
     }
 
     /** True while Control Center and the Bluetooth sheet hand over to each
@@ -717,6 +782,8 @@ public class LauncherActivity extends Activity {
     // the loading-guard atomic booleans. Only the icon and app-list
     // executors remain here; their hot paths live inside this activity.
     private volatile ExecutorService          appExecutor;
+    /** App names kept between scans; used on {@link #appExecutor} only. */
+    private AppLabelCache                     appLabels;
     private volatile LruCache<String, Bitmap> iconCache;
     /** In-memory cache of TV-style banner tiles for the home / drawer
      *  cells. Separate from {@link #iconCache} (which holds the small round
@@ -1678,6 +1745,12 @@ public class LauncherActivity extends Activity {
         return Math.max(1, HomeDrawerModel.clampHomeCount(layoutColumns, homeCount, visibleCount));
     }
 
+    private static boolean sameApps(List<AppInfo> a, List<AppInfo> b) {
+        if (a.size() != b.size()) return false;
+        for (int i = 0; i < a.size(); i++) if (a.get(i) != b.get(i)) return false;
+        return true;
+    }
+
     /** Feed the bottom home row the first {@code hc} visible apps (the shelf
      *  centres a short list and scrolls a long one — unchanged behaviour). */
     private void pushHomeRow(RecyclingShelfView s, List<AppInfo> visible, int hc) {
@@ -1790,7 +1863,7 @@ public class LauncherActivity extends Activity {
         int hc = effectiveHomeCount(visible.size());
         drawerReturnIndex = Math.min(Math.max(0,s.focusedIndex),Math.max(0,hc-1));
         drawerReturnPackage = visible.get(drawerReturnIndex).packageName;
-        d.setApps(visible, hc);
+        if (!d.keepsApps(visible)) d.setApps(visible, hc);
         // The drawer's row 0 IS the home favourites row, so the focused home
         // cell maps 1:1 to a drawer index. Pressing DOWN drops the selector
         // into the drawer ONE ROW BELOW the favourite the user was on — the
@@ -1866,7 +1939,7 @@ public class LauncherActivity extends Activity {
                 if (destroyed) return;
                 View nb = netBtn != null ? netBtn : mapperBtnView;
                 if (nb != null) nb.requestFocus();
-                if (afterClose != null) afterClose.run();
+                if (afterClose != null) uiHandler.post(afterClose);
             });
             pushHomeRow(s2, visibleSnapshot, hc);   // clears the shelf
             RingView rv = ringView; if (rv != null) rv.setVisibility(View.INVISIBLE);
@@ -1884,7 +1957,8 @@ public class LauncherActivity extends Activity {
             if (!destroyed && shelf == s2) {
                 s2.requestFocusOnIndex(homeIdx, true);
             }
-            if (afterClose != null) afterClose.run();
+            // Later: the home row below is brought back first.
+            if (afterClose != null) uiHandler.post(afterClose);
         });
         s2.focusedIndex = homeIdx;
         s2.snapNextFocus = true;   // calm, no focus-bounce on return
@@ -1894,7 +1968,8 @@ public class LauncherActivity extends Activity {
         // the cells, then animate to opaque over the same window as the
         // drawer's downward fade.
         beginHomeFadeIn();
-        pushHomeRow(s2, visibleSnapshot, hc);
+        if (s2.keepsApps(visibleSnapshot.subList(0, hc))) s2.snapNextFocus = false;
+        else pushHomeRow(s2, visibleSnapshot, hc);
     }
 
     /** Fade the home surface (shelf, clock, selection ring) from transparent
@@ -1935,6 +2010,7 @@ public class LauncherActivity extends Activity {
     private void fadeViewIn(View v, float to) {
         if (v == null) return;
         v.animate().cancel();
+        if (NavigationMotion.INSTANT) { v.setAlpha(to); return; }
         v.setAlpha(0f);
         v.animate()
                 .alpha(to).setDuration(DRAWER_ANIM_MS).setInterpolator(SCROLL_EASE)
@@ -2300,6 +2376,11 @@ public class LauncherActivity extends Activity {
         } catch (Exception ignored) { return false; }
     }
 
+    @Override protected void attachBaseContext(Context base) {
+        super.attachBaseContext(base);
+        NativeTheme.initSoon(base);
+    }
+
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         long performanceCreatedNs=io.github.jqssun.airplay.diagnostics.PerfTrace.begin();
@@ -2358,13 +2439,79 @@ public class LauncherActivity extends Activity {
         loadHiddenApps();
         if (systemWallpaper) applySystemWallpaperWindow(true);
         setContentView(buildLayout());
+        applyAmbientWindow();   // before this, the theme's background would come back
         if(io.github.jqssun.airplay.diagnostics.PerfTrace.ENABLED)
             performanceProbe=new WindowPerformanceProbe(this,performanceCreatedNs,this::performanceHomeReady);
         hideSystemUI();
         loadWallpaper();
-        loadApps();
-        prepareControlCenter();
         registerPkgReceiver();
+        loadApps();
+    }
+
+    /** What Home needs soon but not to be seen: it waits until the first
+     *  picture is on its way to the screen, both when Mirage starts and when
+     *  it comes back to the front. */
+    private void afterNextFrame() {
+        uiHandler.removeCallbacks(catchUp);
+        // The callback runs as that frame begins; the message runs after it.
+        android.view.Choreographer.getInstance().postFrameCallback(t -> {
+            if (!uiPaused && !destroyed) uiHandler.postDelayed(catchUp, 30);
+        });
+    }
+    private final Runnable catchUp = this::catchUpAfterFrame;
+    private void catchUpAfterFrame() {
+        if (uiPaused || destroyed) return;
+        registerTimeReceiver();
+        registerNetworkCallback();   // live net-type (wifi/ethernet) for netBtn
+        refreshNetState();           // pick up any change while we were away
+        registerBtReceiver();        // live BT-state for the btBtn glyph
+        refreshBtState();            // pick up any change while we were away
+        registerAirReceiver();       // live AirPlay state for the airBtn dot
+        refreshAirState();
+        // Wallpaper slideshow: resume the foreground rotation timer, and (once
+        // per process) roll to a new image in "each restart" mode. Both are
+        // no-ops when slideshow is off / no folder is set.
+        restartSlideshowTimer();
+        slideshowRestartAdvanceOnce();
+        prepareControlCenter();
+        installProfile();
+        // At most once a minute. Each start is a binder call plus a
+        // health check in the receiver process; the keep-alive alarm renews
+        // TCL's freeze window anyway.
+        long nowUp = android.os.SystemClock.elapsedRealtime();
+        if (nowUp - lastMonitorStartAt > MONITOR_START_THROTTLE_MS || lastMonitorStartAt == 0) {
+            lastMonitorStartAt = nowUp;
+            AirPlayMonitorService.start(this, AirPlayMonitorService.ACTION_IN_USE);
+        }
+        uiHandler.removeCallbacks(prepareDrawer);
+        uiHandler.postDelayed(prepareDrawer, 1200);
+    }
+
+    private static boolean profileInstalled;
+    /** Hands Android the list of code to compile ahead of time, which the
+     *  library would otherwise do while Home is starting. */
+    private void installProfile() {
+        if (profileInstalled) return;
+        profileInstalled = true;
+        Context app = getApplicationContext();
+        Thread t = new Thread(() -> androidx.profileinstaller.ProfileInstaller.writeProfile(app), "profile");
+        t.setPriority(Thread.MIN_PRIORITY);
+        uiHandler.postDelayed(t::start, 8000);
+    }
+
+    /** Builds the All apps grid while nothing else is going on, so its first
+     *  opening is as quick as the next ones. */
+    private final Runnable prepareDrawer = this::prepareDrawerNow;
+    private void prepareDrawerNow() {
+        AppDrawer d = drawer;
+        FrameLayout r = root;
+        if (destroyed || uiPaused || d == null || r == null || r.getWidth() == 0
+                || d.attached.size() > 0 || d.getVisibility() == View.VISIBLE) return;
+        List<AppInfo> visible = buildVisibleList();
+        if (visible.isEmpty()) return;
+        resolveHomeCount(visible.size());
+        d.setApps(visible, effectiveHomeCount(visible.size()));
+        d.layOutNow();
     }
 
     /** Pending saved scroll index — applied as soon as appList is populated.
@@ -2387,29 +2534,10 @@ public class LauncherActivity extends Activity {
         // of falling into the paused-skip path. See {@link #uiPaused}
         // for the full rationale.
         uiPaused = false;
+        ControlCenterOverlay.closeShowing();
         hideSystemUI();
         startClock();
-        registerTimeReceiver();
-        registerNetworkCallback();   // live net-type (wifi/ethernet) for netBtn
-        refreshNetState();           // pick up any change while we were away
-        registerBtReceiver();        // live BT-state for the btBtn glyph
-        refreshBtState();            // pick up any change while we were away
-        registerAirReceiver();       // live AirPlay state for the airBtn dot
-        refreshAirState();
-        // At most once a minute. Each start is a binder call plus a
-        // health check in the receiver process; the keep-alive alarm renews
-        // TCL's freeze window anyway.
-        long nowUp = android.os.SystemClock.elapsedRealtime();
-        if (nowUp - lastMonitorStartAt > MONITOR_START_THROTTLE_MS || lastMonitorStartAt == 0) {
-            lastMonitorStartAt = nowUp;
-            AirPlayMonitorService.start(this, AirPlayMonitorService.ACTION_IN_USE);
-        }
-        // Wallpaper slideshow: resume the foreground rotation timer, and (once
-        // per process) roll to a new image in "each restart" mode. Both are
-        // no-ops when slideshow is off / no folder is set. Done after the
-        // instant snapshot has already painted, so cold start stays instant.
-        restartSlideshowTimer();
-        slideshowRestartAdvanceOnce();
+        afterNextFrame();
         scheduleIdleHide();
         if (pkgChangedWhilePaused) { pkgChangedWhilePaused = false; loadApps(); }
         // v1.5.x: finish the drawer teardown deferred from onPause (see
@@ -2541,6 +2669,8 @@ public class LauncherActivity extends Activity {
         // never observes a stale value during a tight resume / pause
         // race. See {@link #uiPaused} for the full rationale.
         uiPaused = true;
+        uiHandler.removeCallbacks(catchUp);
+        uiHandler.removeCallbacks(prepareDrawer);
         stopClock();
         unregisterTimeReceiver();
         uiHandler.removeCallbacks(slideshowTick);   // stop slideshow rotation while backgrounded
@@ -2756,7 +2886,9 @@ public class LauncherActivity extends Activity {
         super.onWindowFocusChanged(hasFocus);
         if (hasFocus) {
             ControlCenterShortcut.setLauncherWindow(getWindow().getDecorView());
+            ControlCenterShortcut.setLauncher(this);
             hideSystemUI();
+            prepareBackdropSoon();
         }
     }
 
@@ -2926,7 +3058,10 @@ public class LauncherActivity extends Activity {
     private View buildLayout() {
         root = new FrameLayout(this);
         root.setLayoutParams(new ViewGroup.LayoutParams(MATCH, MATCH));
-        root.setBackgroundColor(systemWallpaper ? Color.TRANSPARENT : Color.BLACK);
+        // The ambient light is opaque and covers everything: black under it
+        // would only be painted over, on every frame.
+        if (!ambientBackgroundEnabled) root.setBackgroundColor(
+                systemWallpaper ? Color.TRANSPARENT : Color.BLACK);
         root.setClipChildren(false);
         root.setClipToPadding(false);
         root.setLayoutDirection(View.LAYOUT_DIRECTION_LOCALE);
@@ -2988,7 +3123,6 @@ public class LauncherActivity extends Activity {
         ambientBackground.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
         // A chosen wallpaper stays available through Mirage's existing picker.
         ambientBackground.setVisibility(ambientBackgroundEnabled ? View.VISIBLE : View.GONE);
-        applyAmbientWindow();
         root.addView(ambientBackground, new FrameLayout.LayoutParams(MATCH, MATCH));
 
         drawerBlurLayer = new ImageView(this);
@@ -3031,6 +3165,8 @@ public class LauncherActivity extends Activity {
 
         shelf = new RecyclingShelfView(this);
         shelf.setId(R.id.favorites_bar);
+        // Dimmed under a sheet, tile by tile rather than through a layer.
+        shelf.forceHasOverlappingRendering(false);
         FrameLayout.LayoutParams shelfLp = new FrameLayout.LayoutParams(MATCH, cellHpx);
         shelfLp.gravity = Gravity.BOTTOM | Gravity.LEFT;
         shelfLp.setMargins(favoritesMarginH, 0, favoritesMarginH, favoritesBottom);
@@ -3041,6 +3177,9 @@ public class LauncherActivity extends Activity {
         }
         shelf.setContentDescription(getString(R.string.cd_app_shelf));
         shelf.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_YES);
+        shelf.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> {
+            if (t != ot || b != ob) uiHandler.post(this::recoverHome);
+        });
         root.addView(shelf);
 
         selectedAppName = new TextView(this);
@@ -3058,6 +3197,8 @@ public class LauncherActivity extends Activity {
 
         clockView = new TextView(this);
         clockView.setIncludeFontPadding(false);
+        // Dimmed under Control Center: a layer for it would cost a whole pass.
+        clockView.forceHasOverlappingRendering(false);
         clockView.setGravity(Gravity.START);
         clockView.setLineSpacing(NativeTheme.px(this, 2), 1.0f);
         clockView.setContentDescription(getString(R.string.cd_clock));
@@ -3366,7 +3507,7 @@ public class LauncherActivity extends Activity {
             menuOverlay.animate()
                     .alpha(1f)
                     .scaleX(1f).scaleY(1f)
-                    .setDuration(150)
+                    .setDuration(NavigationMotion.ms(150))
                     .setInterpolator(MENU_IN)
                     .withLayer()
                     .start();
@@ -3379,20 +3520,20 @@ public class LauncherActivity extends Activity {
         }
         // The menu can cover part of the big app name; half a word sticking
         // out from under it is worse than none, and the tile says the same.
-        if (selectedAppName != null) selectedAppName.animate().alpha(0f).setDuration(120).start();
+        if (selectedAppName != null) selectedAppName.animate().alpha(0f).setDuration(NavigationMotion.ms(120)).start();
         updateMenuHighlight();
     }
 
     void hideContextMenu() {
         if (menuOverlay == null) return;
         if (menuOverlay.getVisibility() != View.VISIBLE) return;
-        if (selectedAppName != null && !idleHideActive) selectedAppName.animate().alpha(1f).setDuration(120).start();
+        if (selectedAppName != null && !idleHideActive) selectedAppName.animate().alpha(1f).setDuration(NavigationMotion.ms(120)).start();
         final FrameLayout fm = menuOverlay;
         fm.animate().cancel();
         fm.animate()
                 .alpha(0f)
                 .scaleX(0.9f).scaleY(0.9f)
-                .setDuration(90)
+                .setDuration(NavigationMotion.ms(90))
                 .setInterpolator(MENU_OUT)
                 .withLayer()
                 .withEndAction(() -> {
@@ -3506,7 +3647,7 @@ public class LauncherActivity extends Activity {
             view.animate().cancel();
             view.animate().scaleX(f ? BTN_FOCUS_SCALE : 1f).scaleY(f ? BTN_FOCUS_SCALE : 1f)
                     .alpha(f ? 1f : 0.6f)
-                    .setDuration(100).setInterpolator(FOCUS_EASE).start();
+                    .setDuration(NavigationMotion.ms(100)).setInterpolator(FOCUS_EASE).start();
             view.invalidate();
         });
         v.setOnKeyListener((view, kc, ev) -> {
@@ -3591,7 +3732,7 @@ public class LauncherActivity extends Activity {
             view.animate().cancel();
             view.animate().scaleX(f ? BTN_FOCUS_SCALE : 1f).scaleY(f ? BTN_FOCUS_SCALE : 1f)
                     .alpha(f ? 1f : 0.6f)
-                    .setDuration(100).setInterpolator(FOCUS_EASE).start();
+                    .setDuration(NavigationMotion.ms(100)).setInterpolator(FOCUS_EASE).start();
             view.invalidate();
         });
         v.setOnKeyListener((view, kc, ev) -> {
@@ -3747,7 +3888,7 @@ public class LauncherActivity extends Activity {
             view.animate().cancel();
             view.animate().scaleX(f ? BTN_FOCUS_SCALE : 1f).scaleY(f ? BTN_FOCUS_SCALE : 1f)
                     .alpha(f ? 1f : 0.6f)
-                    .setDuration(100).setInterpolator(FOCUS_EASE).start();
+                    .setDuration(NavigationMotion.ms(100)).setInterpolator(FOCUS_EASE).start();
             view.invalidate();
         });
         v.setOnKeyListener((view, kc, ev) -> {
@@ -3869,7 +4010,37 @@ public class LauncherActivity extends Activity {
     /** True when the Bluetooth settings action leads to its own screen, not
      *  the Settings home page or the TV pairing screen the panel already
      *  offers through Pair new device. */
-    private boolean hasBtSettingsScreen() {
+    private boolean hasBtSettingsScreen() { return bluetoothScreens().settings; }
+
+    /** Which Bluetooth pages this TV's Settings has. Finding out opens the
+     *  Settings app's resources, so it is done after each app scan rather than
+     *  while the panel opens, and again whenever a package changes. */
+    private static final class BluetoothScreens {
+        final boolean settings, device;
+        /** {@link #pkgRequestedGen} when it was looked up. */
+        final int asOf;
+        BluetoothScreens(boolean settings, boolean device, int asOf) {
+            this.settings = settings; this.device = device; this.asOf = asOf;
+        }
+    }
+    private volatile BluetoothScreens bluetoothScreens;
+
+    private BluetoothScreens bluetoothScreens() {
+        BluetoothScreens known = bluetoothScreens;
+        int now = pkgRequestedGen.get();
+        if (known == null || known.asOf != now)
+            bluetoothScreens = known = new BluetoothScreens(
+                    findBtSettingsScreen(), findDeviceSettingsScreen(), now);
+        return known;
+    }
+
+    private void prepareBluetoothScreens() {
+        if (destroyed) return;
+        try { appExecutor.execute(this::bluetoothScreens); }
+        catch (java.util.concurrent.RejectedExecutionException busy) { /* looked up on first use */ }
+    }
+
+    private boolean findBtSettingsScreen() {
         PackageManager pm = getPackageManager();
         ComponentName bt = new Intent(Settings.ACTION_BLUETOOTH_SETTINGS).resolveActivity(pm);
         if (bt == null) return false;
@@ -3885,7 +4056,9 @@ public class LauncherActivity extends Activity {
      *  battery). Its sub-screens load the icon id we pass from Settings' own
      *  resources and crash on 0, so the page only counts when that id
      *  resolves. */
-    private boolean hasDeviceSettingsScreen() {
+    private boolean hasDeviceSettingsScreen() { return bluetoothScreens().device; }
+
+    private boolean findDeviceSettingsScreen() {
         ActivityInfo ai;
         try {
             ai = getPackageManager().getActivityInfo(TV_ACCESSORY_PAGE, 0);
@@ -4068,12 +4241,52 @@ public class LauncherActivity extends Activity {
         uiHandler.post(btRefresh);
     }
 
-    /** Recompute BT power + connection state; repaint the pill only on a change. */
+    /** Recompute BT power + connection state; repaint the pill only on a change.
+     *  Reading it is several calls into the Bluetooth service, which can be
+     *  slow to answer, so only the very first read waits for them: the first
+     *  frame must not show the wrong pill. Later ones follow a moment later. */
     private void refreshBtState() {
         if (!hasBluetooth) return;
+        if (!btStateKnown) { btStateKnown = true; applyBtState(readBtState()); return; }
+        if (btReading) { btReadAgain = true; return; }
+        btReading = true;
+        BT_READER.execute(() -> {
+            BtState state = readBtState();
+            uiHandler.post(() -> {
+                btReading = false;
+                if (destroyed) return;
+                applyBtState(state);
+                if (btReadAgain) { btReadAgain = false; refreshBtState(); }
+            });
+        });
+    }
+
+    /** One short-lived thread for {@link #refreshBtState}. */
+    private static final ThreadPoolExecutor BT_READER = new ThreadPoolExecutor(1, 1, 10L, TimeUnit.SECONDS,
+            new java.util.concurrent.LinkedBlockingQueue<>(), r -> {
+                Thread t = new Thread(r, "glass-bt-state");
+                t.setDaemon(true);
+                return t;
+            });
+    static { BT_READER.allowCoreThreadTimeOut(true); }
+    /** UI thread only: a first read is done; one is running; another is due. */
+    private boolean btStateKnown, btReading, btReadAgain;
+
+    private static final class BtState {
+        final boolean on, connected; final String summary;
+        BtState(boolean on, boolean connected, String summary) {
+            this.on = on; this.connected = connected; this.summary = summary;
+        }
+    }
+
+    private BtState readBtState() {
         boolean on = isBtOn();
-        boolean conn = on && isBtDeviceConnected();
-        String summary = readBluetoothTileSummary();
+        return new BtState(on, on && isBtDeviceConnected(), readBluetoothTileSummary());
+    }
+
+    private void applyBtState(BtState state) {
+        boolean on = state.on, conn = state.connected;
+        String summary = state.summary;
         if (!summary.equals(bluetoothSummaryCache)) {
             bluetoothSummaryCache = summary;
             if (controlCenter != null) controlCenter.refresh();
@@ -4603,7 +4816,7 @@ public class LauncherActivity extends Activity {
                 movedCell.setTranslationX(slidePx);
                 movedCell.animate()
                         .translationX(0f)
-                        .setDuration(140)
+                        .setDuration(NavigationMotion.ms(140))
                         .setInterpolator(REORDER_EASE)
                         // Per-frame ring track: the dragged cell carries the
                         // selection ring, so the halo follows the slide.
@@ -4618,7 +4831,7 @@ public class LauncherActivity extends Activity {
                 neighbourCell.setTranslationX(-slidePx);
                 neighbourCell.animate()
                         .translationX(0f)
-                        .setDuration(140)
+                        .setDuration(NavigationMotion.ms(140))
                         .setInterpolator(REORDER_EASE)
                         .setUpdateListener(null)
                         .start();
@@ -4699,6 +4912,17 @@ public class LauncherActivity extends Activity {
          *  mean the per-child alpha is visually identical to the buffered
          *  path. */
         @Override public boolean hasOverlappingRendering() { return false; }
+
+        /** True if the row already holds exactly these apps, in this order:
+         *  its tiles are then refreshed in place instead of being rebuilt. */
+        boolean keepsApps(List<AppInfo> apps) {
+            if (rebuildingApps || reorderMode || attached.size() == 0
+                    || !sameApps(displayed, apps)) return false;
+            for (int i = 0; i < attached.size(); i++) {
+                attached.valueAt(i).bind(displayed.get(attached.keyAt(i)), attached.keyAt(i));
+            }
+            return true;
+        }
 
         void setApps(List<AppInfo> apps) {
             final int myGen = ++setAppsGen;
@@ -4925,7 +5149,7 @@ public class LauncherActivity extends Activity {
             // they jumped to the other end. Held-key (snap) skips it — fast
             // nav wants a calm visual. Bounce is run manually because the
             // bigJump path suppressed the focus-listener animator.
-            if (wrapped) {
+            if (wrapped && !NavigationMotion.INSTANT) {
                 CellView cvBounce = attached.get(idx);
                 if (cvBounce != null && cvBounce.isFocused()) {
                     cvBounce.animate().cancel();
@@ -5114,6 +5338,7 @@ public class LauncherActivity extends Activity {
             // landed several cells past the edge.
             scroller.abortAnimation();
             if (dx == 0) return;
+            if (NavigationMotion.INSTANT) { doScrollTo(target); return; }
             // Duration scales gently with distance — short hops feel snappy
             // (90 ms) while long jumps still complete in under ~190 ms so
             // they never feel sluggish. Held D-pad bypasses this path
@@ -5329,7 +5554,7 @@ public class LauncherActivity extends Activity {
                     if (rebuildingApps) return;
                     if (!reorderMode) {
                         animate().cancel();
-                        if (fastNav) {
+                        if (fastNav || NavigationMotion.INSTANT) {
                             // Held D-pad nav — snap scale, skip animator entirely.
                             // Without this, every key-repeat press fires a focus
                             // animation that's cancelled ~50 ms later by the next
@@ -5863,6 +6088,17 @@ public class LauncherActivity extends Activity {
             enterActiveMove();   // Move confirm → stage 2 (2-D move)
         }
 
+        /** Grid counterpart of the home row's {@code keepsApps}. */
+        boolean keepsApps(List<AppInfo> apps) {
+            if (rebuildingApps || reorderMode || attached.size() == 0
+                    || !sameApps(displayed, apps)) return false;
+            for (int i = 0; i < attached.size(); i++) {
+                attached.valueAt(i).bind(displayed.get(attached.keyAt(i)), attached.keyAt(i));
+            }
+            repositionAttached();   // the home row may have grown or shrunk
+            return true;
+        }
+
         void setApps(List<AppInfo> apps, int hcIgnored) {
             final int myGen = ++setAppsGen;
             if (reorderMode) exitReorderMode(false);
@@ -6168,6 +6404,7 @@ public class LauncherActivity extends Activity {
             int dy = target - scrollY;
             scroller.abortAnimation();
             if (dy == 0) return;
+            if (NavigationMotion.INSTANT) { doScrollTo(target); return; }
             int dur = Math.max(120, Math.min(260, 120 + Math.abs(dy) / 8));
             scroller.startScroll(0, scrollY, 0, dy, dur);
             postInvalidateOnAnimation();
@@ -6259,6 +6496,16 @@ public class LauncherActivity extends Activity {
         }
 
         // ── open / close ─────────────────────────────────────────────────
+        /** Give the grid its size and tiles without waiting for a frame. */
+        void layOutNow() {
+            View parent = (View) getParent();
+            if (parent == null || parent.getWidth() == 0
+                    || !isLayoutRequested() && getWidth() == parent.getWidth()) return;
+            measure(MeasureSpec.makeMeasureSpec(parent.getWidth(), MeasureSpec.EXACTLY),
+                    MeasureSpec.makeMeasureSpec(parent.getHeight(), MeasureSpec.EXACTLY));
+            layout(0, 0, parent.getWidth(), parent.getHeight());
+        }
+
         void open(int focusIdx, float sourceCenterY) {
             open(focusIdx, sourceCenterY, null);
         }
@@ -6271,6 +6518,17 @@ public class LauncherActivity extends Activity {
             animate().setUpdateListener(null);
             setLayerType(LAYER_TYPE_NONE, null);
             setTranslationY(0f);
+            if (NavigationMotion.INSTANT) {
+                // Lay the grid out here instead of waiting for a frame, so the
+                // first one drawn is already complete and focused.
+                setAlpha(1f);
+                setVisibility(VISIBLE);
+                layOutNow();
+                fillVisible();
+                requestFocusOnIndex(focusIdx, true);
+                if (onOpened != null) onOpened.run();
+                return;
+            }
             setAlpha(0f);
             setVisibility(VISIBLE);
 
@@ -6313,6 +6571,14 @@ public class LauncherActivity extends Activity {
             // the home row and its own selector fade back in underneath.
             RingView rv0 = ringView;
             if (rv0 != null) rv0.setVisibility(View.INVISIBLE);
+            if (NavigationMotion.INSTANT) {
+                setVisibility(GONE);
+                setTranslationY(0f);
+                setAlpha(1f);
+                closing = false;
+                if (after != null) after.run();
+                return;
+            }
             int h = getHeight() > 0 ? getHeight() : screenH;
             DrawerCell focusedCell = attached.get(focusedIndex);
             float currentCenterY = LauncherActivity.this.cellIconCenterYInRoot(focusedCell);
@@ -6626,7 +6892,7 @@ public class LauncherActivity extends Activity {
                     if (rebuildingApps) return;
                     if (!reorderMode || moveActive) {
                         animate().cancel();
-                        if (fastNav) {
+                        if (fastNav || NavigationMotion.INSTANT) {
                             setScaleX(f ? FOCUS_SCALE : 1f);
                             setScaleY(f ? FOCUS_SCALE : 1f);
                             setTranslationX(0f);
@@ -6947,6 +7213,7 @@ public class LauncherActivity extends Activity {
                 }
                 if (destroyed) { appsLoading.set(false); return; }
                 final List<AppInfo> freshFinal = fresh;
+                if (hasBluetooth) uiHandler.post(this::prepareBluetoothScreens);
                 runOnUiThread(() -> {
                     // Wrap the whole UI body in try/finally so a faulting
                     // helper (applyShelfApps,
@@ -7345,6 +7612,8 @@ public class LauncherActivity extends Activity {
         String self = getPackageName();
         ArraySet<String> seen = new ArraySet<>();
         List<AppInfo> out = new ArrayList<>();
+        AppLabelCache labels = appLabels;
+        labels.begin(AppLabelCache.environment(this));
         // Query order matters because addApps dedupes by packageName: the
         // FIRST resolved component for a given package wins, every later
         // component for that same package is skipped. So on a TV we ask
@@ -7363,14 +7632,15 @@ public class LauncherActivity extends Activity {
         Intent second = tv ? regular  : leanback;
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             PackageManager.ResolveInfoFlags f = PackageManager.ResolveInfoFlags.of(0);
-            addApps(pm.queryIntentActivities(first,  f), self, seen, out);
-            addApps(pm.queryIntentActivities(second, f), self, seen, out);
+            addApps(pm.queryIntentActivities(first,  f), self, seen, out, labels);
+            addApps(pm.queryIntentActivities(second, f), self, seen, out, labels);
         } else {
             //noinspection deprecation
-            addApps(pm.queryIntentActivities(first,  0), self, seen, out);
+            addApps(pm.queryIntentActivities(first,  0), self, seen, out, labels);
             //noinspection deprecation
-            addApps(pm.queryIntentActivities(second, 0), self, seen, out);
+            addApps(pm.queryIntentActivities(second, 0), self, seen, out, labels);
         }
+        labels.end();
         // Append hardware TV inputs (HDMI / AV / component …) as app-like
         // entries so they sort, place, move, hide, and bind exactly like
         // apps. Empty on devices without TIF inputs — a clean no-op. Done
@@ -7391,7 +7661,8 @@ public class LauncherActivity extends Activity {
         return uiMode == Configuration.UI_MODE_TYPE_TELEVISION;
     }
 
-    private void addApps(List<ResolveInfo> list, String self, ArraySet<String> seen, List<AppInfo> out) {
+    private void addApps(List<ResolveInfo> list, String self, ArraySet<String> seen, List<AppInfo> out,
+                         AppLabelCache labels) {
         // PackageManager.queryIntentActivities is documented non-null but
         // several real-world ROMs (Amazon Fire TV in particular) return
         // null after a system process restart or a SELinux denial. Without
@@ -7427,24 +7698,13 @@ public class LauncherActivity extends Activity {
             // selected here drives launchApp() too, so the right UI
             // (TV-tuned vs phone-tuned) opens on the right device.
             if (!seen.add(ai.packageName)) continue;
-            // ri.loadLabel() returns null on stripped-down Fire-TV ROMs that
-            // ship apps without a recoverable user-visible label (typically
-            // OEM packages with broken AndroidManifest <application> labels).
-            // It can also THROW (Resources$NotFoundException, SecurityException,
-            // RuntimeException) on the same class of ROMs when the label
-            // string-resource id resolves to a missing or cross-user
-            // resource. Without the catch, one bad app aborts the whole
-            // queryApps batch via the outer Throwable handler in loadApps —
-            // visible to the user as a blank shelf until the next package
-            // broadcast retries. Treat throw and null identically: fall back
-            // to the package name and surface the app as a labelled cell.
-            CharSequence rawLabel;
-            try {
-                rawLabel = ri.loadLabel(pm);
-            } catch (Throwable t) {
-                rawLabel = null;
-            }
-            String label = rawLabel != null ? rawLabel.toString() : ai.packageName;
+            // No label at all on stripped-down Fire-TV ROMs that ship apps
+            // without a recoverable one, and loading can also throw there
+            // (Resources$NotFoundException, SecurityException). Both come back
+            // as null: one bad app must not abort the scan, it is listed under
+            // its package name instead.
+            String label = labels.label(ri, pm);
+            if (label == null) label = ai.packageName;
             out.add(new AppInfo(ai.packageName, label,
                     new ComponentName(ai.packageName, ai.name), ri));
         }
@@ -7775,6 +8035,7 @@ public class LauncherActivity extends Activity {
      *       storms on a held key. */
     @Override
     public boolean dispatchKeyEvent(KeyEvent event) {
+        FrameNow.soon();
         if(performanceProbe!=null)performanceProbe.key(event);
         // If the idle-hide UI is active, the first key wakes it up.
         // Swallow the key so it doesn't simultaneously open an app or
@@ -7918,7 +8179,7 @@ public class LauncherActivity extends Activity {
         bd.animate().cancel();
         bd.setVisibility(View.VISIBLE);
         bd.bringToFront();
-        bd.animate().alpha(1f).setDuration(140).start();
+        bd.animate().alpha(1f).setDuration(NavigationMotion.ms(140)).start();
     }
 
     /** Hide the shared backdrop only when neither overlay is logically
@@ -7934,7 +8195,7 @@ public class LauncherActivity extends Activity {
         bd.animate().cancel();
         bd.animate()
                 .alpha(0f)
-                .setDuration(140)
+                .setDuration(NavigationMotion.ms(140))
                 .withEndAction(() -> {
                     if (bd != overlayBackdrop) return;
                     if (anyOverlayLogicallyOpen()) return;
@@ -8790,7 +9051,7 @@ public class LauncherActivity extends Activity {
         card.animate()
                 .alpha(0f)
                 .translationX(NativeTheme.px(this, 36))
-                .setDuration(140)
+                .setDuration(NavigationMotion.ms(140))
                 .setInterpolator(MENU_OUT)
                 .withLayer()
                 .withEndAction(() -> {
@@ -9425,7 +9686,7 @@ public class LauncherActivity extends Activity {
                 try {
                     bmp = loadIconBlocking(app);
                     sourceCurrent = customIconSourceVersion(key) == sourceVersion;
-                    if (sourceCurrent && bmp != null) iconCache.put(key, bmp);
+                    if (sourceCurrent && bmp != null) { AmbientBackgroundView.prepare(bmp); iconCache.put(key, bmp); }
                 } catch (OutOfMemoryError | RuntimeException ignored) {}
                 if (destroyed) return;
                 final Bitmap fb = bmp;
@@ -9691,7 +9952,7 @@ public class LauncherActivity extends Activity {
                 try {
                     bmp = loadBannerBlocking(app);
                     sourceCurrent = customIconSourceVersion(key) == sourceVersion;
-                    if (sourceCurrent && bmp != null) bannerCache.put(key, bmp);
+                    if (sourceCurrent && bmp != null) { AmbientBackgroundView.prepare(bmp); bmp.prepareToDraw(); bannerCache.put(key, bmp); }
                 } catch (OutOfMemoryError | RuntimeException ignored) {}
                 if (destroyed) return;
                 final Bitmap fb = bmp;
@@ -9743,7 +10004,7 @@ public class LauncherActivity extends Activity {
                 try {
                     bmp = loadBannerBlocking(app);
                     sourceCurrent = customIconSourceVersion(key) == sourceVersion;
-                    if (sourceCurrent && bmp != null) bannerCache.put(key, bmp);
+                    if (sourceCurrent && bmp != null) { AmbientBackgroundView.prepare(bmp); bmp.prepareToDraw(); bannerCache.put(key, bmp); }
                 } catch (OutOfMemoryError | RuntimeException ignored) {}
                 if (destroyed) return;
                 final Bitmap fb = bmp;
@@ -10568,6 +10829,7 @@ public class LauncherActivity extends Activity {
         prefs.edit().putBoolean(KEY_AMBIENT_BACKGROUND,on).apply();
         if(on && systemWallpaper)setSystemWallpaper(false,false);
         if(ambientBackground!=null)ambientBackground.setVisibility(on?View.VISIBLE:View.GONE);
+        recoverHome();
         applyAmbientWindow();
         applyHomeContrast();
         int visibility=on || systemWallpaper?View.GONE:View.VISIBLE;
@@ -10636,6 +10898,8 @@ public class LauncherActivity extends Activity {
     private void applyAmbientWindow() {
         if (systemWallpaper) return;
         getWindow().setBackgroundDrawable(ambientBackgroundEnabled ? null : new ColorDrawable(Color.BLACK));
+        if (root != null) root.setBackgroundColor(
+                ambientBackgroundEnabled || systemWallpaper ? Color.TRANSPARENT : Color.BLACK);
     }
 
     private void applySystemWallpaperWindow(boolean on) {
@@ -11000,7 +11264,7 @@ public class LauncherActivity extends Activity {
         if (idleHideActive == hide) return;
         idleHideActive = hide;
         float target = hide ? 0f : 1f;
-        long dur     = hide ? 500L : 250L;
+        long dur     = hide ? 500L : NavigationMotion.ms(250);
         RecyclingShelfView s = shelf;
         FavoritesBlurView blur = favoritesBlurLayer;
         View ab = airBtn, bb = btBtn, nb = netBtn, mb = mapperBtnView;
@@ -11375,8 +11639,9 @@ public class LauncherActivity extends Activity {
         // The on-disk icon cache. Constructed BEFORE iconCache so the
         // icon-load executor tasks can read from / write to it. Owns
         // its own write executor; shut down in onDestroy().
+        appLabels = new AppLabelCache(getFilesDir());
         iconDiskCache = new IconDiskCache(this);
-        bannerDiskCache = new IconDiskCache(this, "banners");
+        bannerDiskCache = IconDiskCache.banners(this);
         // The in-memory icon cache. Pure LRU, no create() fallback —
         // the disk lookup is performed inside {@link #loadIconBlocking}
         // on the iconExecutor's worker thread. Earlier drafts wired the

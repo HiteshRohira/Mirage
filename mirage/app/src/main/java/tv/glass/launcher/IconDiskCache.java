@@ -136,6 +136,11 @@ final class IconDiskCache {
     private static final int    QUEUE_CAP   = 64;
 
     private final File                 dir;
+    private final boolean              plain;
+    /** First word of a file of plain pixels; then width, height and colour. */
+    private static final int PLAIN = 0x4D505831, PLAIN_HEADER = 16;
+    /** Larger tiles, on a 4K interface, stay compressed. */
+    static final int PLAIN_MAX = 512 * 1024;
     private final ThreadPoolExecutor   writeExecutor;
     private volatile boolean           shuttingDown = false;
 
@@ -146,10 +151,18 @@ final class IconDiskCache {
      *                   to a long-lived runnable, but either works
      *                   functionally.
      */
-    IconDiskCache(Context appContext) { this(appContext, DIR_NAME); }
+    IconDiskCache(Context appContext) { this(appContext, DIR_NAME, false); }
 
-    /** A separate directory, e.g. for rendered banner tiles. */
-    IconDiskCache(Context appContext, String dirName) {
+    /** Rendered banner tiles, kept as plain pixels together with the colour
+     *  they give the background: Home starts with them, and decoding was most
+     *  of what its icon threads did then. Bigger files, a hundred kilobytes or
+     *  so each on a 720p interface. */
+    static IconDiskCache banners(Context appContext) {
+        return new IconDiskCache(appContext, "banners", true);
+    }
+
+    private IconDiskCache(Context appContext, String dirName, boolean plain) {
+        this.plain = plain;
         this.dir = new File(appContext.getFilesDir(), dirName);
         // Best-effort mkdir. On the rare ROM where the call fails the
         // cache becomes inert (every read misses, every write skips on
@@ -208,6 +221,10 @@ final class IconDiskCache {
         if (pkg == null || pkg.isEmpty() || iconPx <= 0 || shuttingDown) return null;
         File f = fileFor(pkg, iconPx);
         if (!f.exists() || f.length() == 0) return null;
+        if (plain) {
+            Bitmap ready = readPlain(f);
+            if (ready != null) return ready;
+        }
         Bitmap bmp = null;
         try (FileInputStream fis = new FileInputStream(f)) {
             BitmapFactory.Options opts = new BitmapFactory.Options();
@@ -228,7 +245,33 @@ final class IconDiskCache {
             //noinspection ResultOfMethodCallIgnored
             f.delete();
         }
+        // From before banners were kept as pixels.
+        if (plain && bmp != null && bmp.getByteCount() <= PLAIN_MAX) writeAsync(pkg, iconPx, bmp);
         return bmp;
+    }
+
+    /** Null if this is not a complete file of plain pixels. */
+    static Bitmap readPlain(File f) {
+        try (FileInputStream in = new FileInputStream(f)) {
+            long size = f.length();
+            if (size <= PLAIN_HEADER || size > PLAIN_HEADER + PLAIN_MAX) return null;
+            java.nio.ByteBuffer all = in.getChannel().map(
+                    java.nio.channels.FileChannel.MapMode.READ_ONLY, 0, size);
+            int magic = all.getInt(), w = all.getInt(), h = all.getInt(), color = all.getInt();
+            if (magic != PLAIN || w <= 0 || h <= 0 || (long) w * h * 4 != size - PLAIN_HEADER) return null;
+            Bitmap bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888);
+            bmp.copyPixelsFromBuffer(all);
+            AmbientBackgroundView.prepare(bmp, color);
+            return bmp;
+        } catch (IOException | RuntimeException | OutOfMemoryError e) { return null; }
+    }
+    static boolean writePlain(java.io.OutputStream out, Bitmap bmp) throws IOException {
+        java.nio.ByteBuffer all = java.nio.ByteBuffer.allocate(PLAIN_HEADER + bmp.getByteCount());
+        all.putInt(PLAIN).putInt(bmp.getWidth()).putInt(bmp.getHeight())
+                .putInt(AmbientBackgroundView.colorOf(bmp));
+        bmp.copyPixelsToBuffer(all);
+        out.write(all.array());
+        return true;
     }
 
     /**
@@ -290,8 +333,11 @@ final class IconDiskCache {
                      new BufferedOutputStream(new FileOutputStream(tmp))) {
             //noinspection deprecation -- legacy WEBP enum is the only choice
             // on minSdk 26; WEBP_LOSSY/LOSSLESS require API 30+.
-            wrote = bmp.compress(Bitmap.CompressFormat.WEBP, QUALITY, out);
-        } catch (IOException | OutOfMemoryError ignored) {
+            wrote = plain && bmp.getConfig() == Bitmap.Config.ARGB_8888
+                    && bmp.getRowBytes() == bmp.getWidth() * 4 && bmp.getByteCount() <= PLAIN_MAX
+                    ? writePlain(out, bmp)
+                    : bmp.compress(Bitmap.CompressFormat.WEBP, QUALITY, out);
+        } catch (IOException | RuntimeException | OutOfMemoryError ignored) {
             // OOM catch added in v1.4.4: Bitmap.compress on a ~272 px
             // ARGB_8888 icon at xxxhdpi needs ~1–2 MB of transient
             // encoder workspace. Cumulatively across the cold-start

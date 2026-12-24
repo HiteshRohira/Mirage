@@ -17,7 +17,6 @@ import java.nio.file.Files;
 import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.TimeUnit;
-import dadb.Dadb;
 import dadb.AdbShellPacket;
 import dadb.AdbShellResponse;
 import dadb.AdbShellStream;
@@ -26,6 +25,7 @@ import dadb.AdbShellStream;
  *
  *  <p>Keys take the fastest path available, in order:
  *  <ol>
+ *  <li>directly into Mirage's own window, while that is on screen;</li>
  *  <li>{@link KeyInjector}, a persistent shell-user process started once over
  *      local ADB: a few milliseconds per key, and real long presses;</li>
  *  <li>in this process, without ADB: volume, mute and media keys through
@@ -40,21 +40,33 @@ final class TvRemoteClient implements AutoCloseable {
     private static final String IME_JOURNAL = "phone-remote-ime-restore";
     private static final long INJECTOR_START_MS = 5_000;
     private static final long INJECTOR_REPLY_MS = 1_500;
+    private static final long INJECTOR_RETRY_MS = 15_000;
     private final Context context;
     private final SharedPreferences prefs;
     private final AudioManager audio;
+    private final ControlCenterService.Link controlCenter;
     /** Serialises connecting, which may wait minutes for the TV-side prompt,
      *  without holding the lock that key presses need. */
     private final Object connectLock = new Object();
     private final Object lifecycleLock = new Object();
-    private volatile Dadb adb;
+    private volatile LocalAdb adb;
     private volatile boolean closed;
     private AdbShellStream injector;
     private BlockingQueue<String> injectorReplies;
     private long injectorAttemptAt;
+    /** When a key, or a {@link #warm} call, last went through. */
+    private volatile long lastUsedAt;
+    private volatile boolean recovering;
+    private static final long WARM_AFTER_MS = 5_000;
+    /** Presses that go straight to Mirage do not tell Android that someone is
+     *  there; this often is enough to keep the screen saver away. */
+    private static final long AWAKE_MS = 15_000;
+    private long awakeAt = -AWAKE_MS;
+    /** How long a press waits for a connection that is being made. */
+    private static final long CONNECTING_WAIT_MS = 2_500;
     volatile boolean connected,pairing;
     volatile String message="Enable TV controls once and approve Android's authorization on the TV.";
-    TvRemoteClient(Context c){context=c.getApplicationContext();prefs=context.getSharedPreferences("phone_remote_native",Context.MODE_PRIVATE);audio=(AudioManager)context.getSystemService(Context.AUDIO_SERVICE);}
+    TvRemoteClient(Context c){context=c.getApplicationContext();prefs=context.getSharedPreferences("phone_remote_native",Context.MODE_PRIVATE);audio=(AudioManager)context.getSystemService(Context.AUDIO_SERVICE);controlCenter=new ControlCenterService.Link(context);controlCenter.open();}
     boolean isPaired(){return prefs.getBoolean("local_authorized",false);}
     boolean keyboardReady(){return GlassRemoteInputMethod.hasEditor();}
     void startPairing()throws Exception{connect();}
@@ -64,7 +76,7 @@ final class TvRemoteClient implements AutoCloseable {
             if(connected)return;
             disconnect();pairing=true;message="Approve the Android debugging authorization on your TV.";
             try{
-                Dadb fresh=GoogleTvSetup.connect(context);
+                LocalAdb fresh=LocalAdb.connect(context);
                 AdbShellResponse response=fresh.shell("echo glass-remote-ready");
                 if(response.getExitCode()!=0 || !response.getAllOutput().contains("glass-remote-ready")){try{fresh.close();}catch(Exception ignored){}throw new IOException("TV controls could not be enabled.");}
                 synchronized(this){
@@ -83,16 +95,68 @@ final class TvRemoteClient implements AutoCloseable {
         }
     }
 
+    /** The phone opened its remote: check the injector and bring it back into
+     *  memory now, so the first press does not have to. Quick, and does
+     *  nothing while the remote is in use. */
+    void warm(){
+        if(!connected||SystemClock.elapsedRealtime()-lastUsedAt<WARM_AFTER_MS)return;
+        synchronized(this){
+            if(!connected||adb==null)return;
+            lastUsedAt=SystemClock.elapsedRealtime();
+            if(injectorReady()&&!injectorCommand("p",INJECTOR_REPLY_MS)){stopInjector();startInjector();}
+        }
+    }
+
+    /** The injector ended by itself: Android ended it, or the ADB connection
+     *  broke ({@code lost}). Get it back now rather than at the next press.
+     *  Runs on its reader thread. */
+    private void recover(AdbShellStream ended,boolean lost){
+        long pause;
+        synchronized(this){
+            if(closed||injector!=ended)return;
+            Log.w(TAG,lost?"ADB connection lost; reconnecting":"Key injector ended; restarting it");
+            boolean settled=SystemClock.elapsedRealtime()-injectorAttemptAt>5_000;
+            stopInjector();
+            if(!lost){
+                if(!settled)return;   // it does not stay up: leave it to the next press
+                startInjector();
+                if(injector!=null)return;
+            }
+            disconnect();
+            pause=settled?0:5_000;
+        }
+        recovering=true;
+        try{
+            // ADB takes a moment to listen again after it restarts.
+            for(int attempt=0;!closed&&attempt<7;attempt++){
+                SystemClock.sleep(pause);
+                long started=SystemClock.elapsedRealtime();
+                try{connect();return;}
+                catch(Exception e){
+                    Log.w(TAG,"TV controls are not back yet",e);
+                    // Long enough for a prompt on the TV: do not put up another.
+                    if(SystemClock.elapsedRealtime()-started>10_000)return;
+                }
+                pause=250L<<attempt;
+            }
+        }finally{recovering=false;}
+    }
+
     /** Presses a key. Volume and media keys work even without ADB. */
     void key(int code)throws IOException{press(code,false);}
     /** Holds a key long enough to count as a long press. */
     void longPress(int code)throws IOException{press(code,true);}
 
-    /** Opens Control Center over whatever is on screen, or closes it. Asking the
-     *  shell avoids Android's limits on activities started from the background. */
+    /** Opens Control Center over whatever is on screen, or closes it. Normally
+     *  Mirage's own window is asked directly. Without one, asking as the shell avoids Android's limits on activities started from the background. */
     void toggleControlCenter()throws IOException{
+        if(controlCenter.toggle())return;
         synchronized(this){
             if(!connected||adb==null)throw new IOException("Reconnect TV controls first.");
+            String done=injectorAction("c "+context.getPackageName());
+            if("ok".equals(done))return;
+            // It may still happen, and asking twice would close it again.
+            if("late".equals(done))throw new IOException("Control Center could not be opened.");
             String name=new ComponentName(context,ControlCenterActivity.class).flattenToString();
             String reply;
             try{AdbShellResponse r=adb.shell("am start -n '"+name+"' -f 0x30000000");check(r);reply=r.getAllOutput();}
@@ -105,11 +169,15 @@ final class TvRemoteClient implements AutoCloseable {
         if(!allowedKey(code))throw new IOException("Unknown button.");
         if(!connected){
             if(!hold&&localKey(code,true))return;
-            throw new IOException("Reconnect TV controls first.");
+            // Being restored right now: this press only has to wait for it.
+            for(long until=SystemClock.elapsedRealtime()+CONNECTING_WAIT_MS;(pairing||recovering)&&!connected&&SystemClock.elapsedRealtime()<until;)SystemClock.sleep(20);
+            if(!connected)throw new IOException("Reconnect TV controls first.");
         }
+        lastUsedAt=SystemClock.elapsedRealtime();
         synchronized(this){
             if(!connected||adb==null){if(!hold&&localKey(code,true))return;throw new IOException("Reconnect TV controls first.");}
-            if(injector!=null){
+            if(!hold&&directKey(code)&&controlCenter.press(code)){stayAwake();return;}
+            if(injectorReady()){
                 if(injectorCommand((hold?"l ":"k ")+code,hold?INJECTOR_REPLY_MS+1_000:INJECTOR_REPLY_MS))return;
                 Log.w(TAG,"Key injector stopped answering; falling back");
                 stopInjector();
@@ -117,9 +185,16 @@ final class TvRemoteClient implements AutoCloseable {
             if(!hold&&localKey(code,false))return;
             try{check(adb.shell(hold?"input keyevent --longpress "+code:"input keyevent "+code));}
             catch(IOException e){disconnect();throw e;}
-            // The injector may have died with adbd or the freezer; retry now and then.
-            if(injector==null&&SystemClock.elapsedRealtime()-injectorAttemptAt>60_000)startInjector();
         }
+    }
+
+    /** Keys that only ever mean something to the window that gets them. */
+    private static boolean directKey(int code){return code>=KeyEvent.KEYCODE_DPAD_UP&&code<=KeyEvent.KEYCODE_DPAD_CENTER||code==KeyEvent.KEYCODE_BACK||code==KeyEvent.KEYCODE_ENTER;}
+    private void stayAwake(){
+        long now=SystemClock.elapsedRealtime();
+        if(now-awakeAt<AWAKE_MS||!injectorReady())return;
+        awakeAt=now;
+        if(!injectorCommand("u",INJECTOR_REPLY_MS))stopInjector();
     }
 
     /** Keys handled in this process with public APIs. {@code noAdb}: also
@@ -156,7 +231,7 @@ final class TvRemoteClient implements AutoCloseable {
         try{
             AdbShellStream stream=adb.openShell("CLASSPATH='"+apk+"' exec app_process /system/bin "+KeyInjector.class.getName());
             BlockingQueue<String> replies=new ArrayBlockingQueue<>(64);
-            Thread reader=new Thread(()->readLines(stream,replies),"remote-key-injector");
+            Thread reader=new Thread(()->recover(stream,!readLines(stream,replies)),"remote-key-injector");
             reader.setDaemon(true);reader.start();
             String hello=replies.poll(INJECTOR_START_MS,TimeUnit.MILLISECONDS);
             if(!("ready "+KeyInjector.VERSION).equals(hello)){
@@ -169,12 +244,14 @@ final class TvRemoteClient implements AutoCloseable {
         }catch(Exception e){Log.w(TAG,"Key injector unavailable",e);}
     }
 
-    private static void readLines(AdbShellStream stream,BlockingQueue<String> lines){
-        StringBuilder line=new StringBuilder();
+    /** Collects replies until the injector exits (true) or its connection
+     *  breaks (false). */
+    private static boolean readLines(AdbShellStream stream,BlockingQueue<String> lines){
+        StringBuilder line=new StringBuilder();boolean exited=false;
         try{
             while(true){
                 AdbShellPacket packet=stream.read();
-                if(packet instanceof AdbShellPacket.Exit)break;
+                if(packet instanceof AdbShellPacket.Exit){exited=true;break;}
                 if(!(packet instanceof AdbShellPacket.StdOut))continue;
                 for(byte b:packet.getPayload()){
                     if(b=='\n'){lines.offer(line.toString());line.setLength(0);}
@@ -183,15 +260,46 @@ final class TvRemoteClient implements AutoCloseable {
             }
         }catch(Exception ignored){}
         lines.offer("exit");
+        return exited;
     }
 
-    private boolean injectorCommand(String command,long timeoutMs){
+    /** Whether the injector can take a command, starting it if it is not
+     *  running: that is quicker than one {@code input keyevent}. One that keeps
+     *  failing is only tried now and then. Caller holds the lock. */
+    private boolean injectorReady(){
+        if(injector!=null&&injectorReplies.contains("exit"))stopInjector();
+        if(injector==null&&SystemClock.elapsedRealtime()-injectorAttemptAt>INJECTOR_RETRY_MS)startInjector();
+        return injector!=null;
+    }
+
+    private boolean injectorCommand(String command,long timeoutMs){return "ok".equals(injectorAsk(command,timeoutMs));}
+
+    /** The injector's reply, or null if none came in time. */
+    private String injectorAsk(String command,long timeoutMs){
         try{
             injectorReplies.clear();
             injector.write(command+"\n");
-            return "ok".equals(injectorReplies.poll(timeoutMs,TimeUnit.MILLISECONDS));
-        }catch(InterruptedException e){Thread.currentThread().interrupt();return false;}
-        catch(Exception e){return false;}
+            return injectorReplies.poll(timeoutMs,TimeUnit.MILLISECONDS);
+        }catch(InterruptedException e){Thread.currentThread().interrupt();return null;}
+        catch(Exception e){return null;}
+    }
+
+    /** A system action through the injector: {@code ok}, {@code err} (did not
+     *  happen, or no injector), or {@code late} (it may still happen). */
+    private String injectorAction(String command){
+        if(!injectorReady())return "err";
+        String reply=injectorAsk(command,KeyInjector.SYSTEM_TIMEOUT_MS+1_000);
+        if("ok".equals(reply)||"err".equals(reply))return reply;
+        Log.w(TAG,"Key injector stopped answering");
+        stopInjector();
+        return "late";
+    }
+
+    /** {@code e} enables and {@code s} selects a keyboard. Repeating either is
+     *  harmless, so anything but a clear yes is asked again through ADB. */
+    private void ime(char action,String keyboard)throws IOException{
+        if("ok".equals(injectorAction(action+" "+keyboard)))return;
+        check(adb.shell("ime "+(action=='e'?"enable":"set")+" '"+keyboard+"'"));
     }
 
     private void stopInjector(){
@@ -214,15 +322,15 @@ final class TvRemoteClient implements AutoCloseable {
         boolean switched=false;
         try{
             if(!own.equals(restore))writeJournal(restore);
-            check(adb.shell("ime enable '"+own+"'"));
-            check(adb.shell("ime set '"+own+"'"));switched=true;
+            ime('e',own);
+            ime('s',own);switched=true;
             if(!delivery.done.await(4,TimeUnit.SECONDS)||!delivery.success)throw new IOException("Select a text field on the TV, then send your text again.");
         }catch(InterruptedException e){Thread.currentThread().interrupt();throw new IOException("Text input was interrupted.",e);}
         finally{
             GlassRemoteInputMethod.cancel(delivery);
             if(!own.equals(restore)){
                 if(switched){
-                    try{check(adb.shell("ime set '"+restore+"'"));clearJournal();}catch(Exception e){throw new IOException("Your usual TV keyboard could not be restored. Select it in TV keyboard settings.",e);}
+                    try{ime('s',restore);clearJournal();}catch(Exception e){throw new IOException("Your usual TV keyboard could not be restored. Select it in TV keyboard settings.",e);}
                 }else clearJournal();
             }
         }
@@ -241,7 +349,7 @@ final class TvRemoteClient implements AutoCloseable {
             ComponentName cur=ComponentName.unflattenFromString(current==null?"":current);
             String own=new ComponentName(context,GlassRemoteInputMethod.class).flattenToShortString();
             if(cur!=null&&own.equals(cur.flattenToShortString())&&restore.matches("[A-Za-z0-9._]+/[A-Za-z0-9._$]+")){
-                Dadb d;synchronized(this){d=adb;}
+                LocalAdb d;synchronized(this){d=adb;}
                 if(d!=null){check(d.shell("ime set '"+restore+"'"));Log.i(TAG,"Restored the TV keyboard after an interrupted send");}
             }
             clearJournal();
@@ -265,6 +373,7 @@ final class TvRemoteClient implements AutoCloseable {
             if(closed)return;
             closed=true;
             connected=false;
+            controlCenter.close();
         }
         // Let an in-flight text command restore the previous IME before retiring I/O.
         Thread cleanup=new Thread(this::disconnect,"mirage-remote-close");

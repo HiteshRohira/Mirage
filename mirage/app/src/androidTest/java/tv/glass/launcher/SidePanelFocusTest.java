@@ -236,9 +236,9 @@ public class SidePanelFocusTest {
                 View anchor = openControls(scenario);
                 scenario.onActivity(a -> {
                     controls(a).openAppearance();
-                    assertTrue(controls(a).isTransitioning());
+                    assertEquals(!NavigationMotion.INSTANT, controls(a).isTransitioning());
                     if (framework) a.onBackPressed(); else press(a, KeyEvent.KEYCODE_BACK);
-                    assertTrue("navigator stays attached until entrance completes",
+                    if (!NavigationMotion.INSTANT) assertTrue("navigator stays attached until entrance completes",
                             (Boolean) field(a, "embeddedSettings"));
                 });
                 awaitControls(scenario, "launcher-settings");
@@ -249,7 +249,7 @@ public class SidePanelFocusTest {
                 awaitDetail(scenario, "airplay");
                 scenario.onActivity(a -> {
                     if (framework) a.onBackPressed(); else press(a, KeyEvent.KEYCODE_BACK);
-                    assertTrue(controls(a).isTransitioning());
+                    assertEquals(!NavigationMotion.INSTANT, controls(a).isTransitioning());
                     if (framework) a.onBackPressed(); else press(a, KeyEvent.KEYCODE_BACK);
                 });
                 await(scenario, "queued second Back closes the sheet",
@@ -335,8 +335,8 @@ public class SidePanelFocusTest {
                 assertDeviceEdgesDelivered(a);
                 press(a, KeyEvent.KEYCODE_DPAD_DOWN);
                 press(a, KeyEvent.KEYCODE_DPAD_CENTER);
-                assertTrue("exercise an active slide", (Boolean) field(controls(a), "sliding"));
-                assertDeviceEdgesDelivered(a);
+                assertEquals("exercise an active slide", !NavigationMotion.INSTANT, field(controls(a), "sliding"));
+                if (!NavigationMotion.INSTANT) assertDeviceEdgesDelivered(a);
             });
             awaitDetail(scenario, "airplay");
             scenario.onActivity(SidePanelFocusTest::assertDeviceEdgesDelivered);

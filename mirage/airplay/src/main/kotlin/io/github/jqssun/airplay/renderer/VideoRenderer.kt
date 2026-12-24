@@ -231,8 +231,8 @@ class VideoRenderer(ctx: Context) {
     /** Returns true once the queue owns [data]. */
     private fun _feedFrame(data: ByteArray, length: Int, ntpTimeNs: Long, isH265: Boolean): Boolean {
         val gen: Int
-        val target: Surface
-        val wasDirect: Boolean
+        var target: Surface
+        var wasDirect: Boolean
         val width: Int
         val height: Int
         synchronized(lock) {
@@ -273,7 +273,20 @@ class VideoRenderer(ctx: Context) {
         // Creating and configuring a decoder takes ~0.5 s on slower TVs. Do it
         // without the lock, which the UI thread needs for surface changes.
         val created = try {
-            _createCodec(isH265, target, gen, width, height)
+            try { _createCodec(isH265, target, gen, width, height) }
+            catch (e: Exception) {
+                // The player closed or turned meanwhile and took its surface with
+                // it. Start off the screen: the next keyframe can be minutes away.
+                target = synchronized(lock) {
+                    if (!wasDirect || gen != startGeneration || displaySurface === target) throw e
+                    pipeline.start()
+                    pipeline.setVideoSize(width, height)
+                    pipeline.inputSurface ?: throw e
+                }
+                wasDirect = false
+                Log.i(TAG, "display surface went away while the decoder started")
+                _createCodec(isH265, target, gen, width, height)
+            }
         } catch (e: Exception) {
             Log.w(TAG, "Codec start failed", e)
             onError?.invoke("video decoder failed to start")

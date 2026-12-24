@@ -37,6 +37,14 @@ final class PairingBook {
 
     PairingBook(String pin) { this.pin = pin; }
 
+    PairingBook copy() {
+        PairingBook c = new PairingBook(pin);
+        c.revision = revision;
+        c.devices.addAll(devices);
+        c.installs.addAll(installs);
+        return c;
+    }
+
     /** A phone entered the right code: its token, and a new code for the next phone. */
     String pair(Random random, long now) {
         String token = addDevice(random.token(), now);

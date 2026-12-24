@@ -17,11 +17,21 @@ final class GlassRemoteServer implements AutoCloseable {
     private final Context context;
     private final TvRemoteClient tv;
     private final Runnable onLockout;
-    private final ThreadPoolExecutor requests=new ThreadPoolExecutor(2,4,30,TimeUnit.SECONDS,new ArrayBlockingQueue<>(16));
+    /** One thread per connection up to twice what one phone may open: browsers
+     *  open spare connections and leave them silent, and a real request must
+     *  not wait behind those. The threads end when the remote is not in use. */
+    private final ThreadPoolExecutor requests=new ThreadPoolExecutor(12,12,30,TimeUnit.SECONDS,new ArrayBlockingQueue<>(16));
+    {requests.allowCoreThreadTimeOut(true);}
     private final ThreadPoolExecutor nativeWork=new ThreadPoolExecutor(1,1,0,TimeUnit.MILLISECONDS,new ArrayBlockingQueue<>(3));
     /** Keys and text run here, one at a time and in arrival order, so request
      *  threads stay free and two phones cannot reorder each other's presses. */
     private final ThreadPoolExecutor commands=new ThreadPoolExecutor(1,1,0,TimeUnit.MILLISECONDS,new ArrayBlockingQueue<>(COMMAND_QUEUE));
+    /** Phones with the remote open, one waiting thread each. */
+    private final ThreadPoolExecutor live=new ThreadPoolExecutor(0,MAX_LIVE,10,TimeUnit.SECONDS,new SynchronousQueue<>());
+    private static final int MAX_LIVE=8;
+    /** An open remote asks for the status every few seconds; one silent for
+     *  this long is a phone that went to sleep or left. */
+    private static final int LIVE_IDLE_MS=15_000;
     private final Map<String,Integer> peers=new ConcurrentHashMap<>();
     private static final int COMMAND_QUEUE=24;
     /** Whole request (line, headers, body) must arrive within this, not just each read. */
@@ -44,7 +54,6 @@ final class GlassRemoteServer implements AutoCloseable {
      *  The brute-force guard is never reset here: the file also changes on
      *  every pairing, and a reset would hand a guesser a fresh budget. */
     private PairingBook access()throws Exception{
-        // Revocation is authoritative under the cross-process lock, not a timestamp cache.
         return GlassRemoteAccess.load(context);
     }
     /** Pairs a phone if {@code pin} is the current code, under the shared
@@ -65,7 +74,7 @@ final class GlassRemoteServer implements AutoCloseable {
     void start()throws IOException{
         server=new ServerSocket();server.setReuseAddress(true);server.bind(new InetSocketAddress(PORT),16);
         Thread accept=new Thread(()->{
-            while(!closed)try{Socket socket=server.accept();socket.setSoTimeout(5000);
+            while(!closed)try{Socket socket=server.accept();socket.setSoTimeout(5000);socket.setTcpNoDelay(true);
                 String peer=socket.getInetAddress().getHostAddress();
                 if(peers.merge(peer,1,Integer::sum)>MAX_CONNECTIONS_PER_PEER){release(peer);socket.close();continue;}
                 sockets.add(socket);
@@ -83,6 +92,7 @@ final class GlassRemoteServer implements AutoCloseable {
     private void release(String peer){peers.computeIfPresent(peer,(k,n)->n>1?n-1:null);}
     private void serve(Socket socket){
         final long performanceReceived=io.github.jqssun.airplay.diagnostics.PerfTrace.begin();
+        boolean staysOpen=false;
         try{
             InputStream in=new BufferedInputStream(new DeadlineInputStream(socket,SystemClock.elapsedRealtime()+REQUEST_DEADLINE_MS));OutputStream out=socket.getOutputStream();
             String line=readLine(in,2048);String[] request=line.split(" ");
@@ -93,7 +103,7 @@ final class GlassRemoteServer implements AutoCloseable {
                 String name=line.substring(0,colon).toLowerCase(Locale.ROOT);if(headers.put(name,line.substring(colon+1).trim())!=null)throw new IOException("Duplicate header");
             }
             String host=headers.getOrDefault("host","");
-            if(!allowedHost(host)){reply(out,403,"text/plain","Use the TV's local address.");return;}
+            if(!allowedHost(host,socket.getLocalAddress())){reply(out,403,"text/plain","Use the TV's local address.");return;}
             String origin=headers.get("origin");
             // Cross-origin checks guard the API only. A Home Screen web app
             // launch is a top-level navigation that iOS may label cross-site
@@ -131,11 +141,9 @@ final class GlassRemoteServer implements AutoCloseable {
             }
             if(path.startsWith("/api/")){
                 if(!authenticated){reply(out,401,"application/json","{\"authenticated\":false}");return;}
+                if(method.equals("GET")&&path.equals("/api/live")){staysOpen=openLive(socket,out,headers,ip,origin);return;}
                 if(method.equals("GET")&&path.equals("/api/status")){
-                    JSONObject status=new JSONObject().put("authenticated",true).put("connected",tv.connected).put("paired",tv.isPaired()).put("pairing",tv.pairing)
-                        .put("keyboardReady",tv.keyboardReady()).put("message",operationError.isEmpty()?tv.message:operationError);
-                    if(io.github.jqssun.airplay.diagnostics.PerfTrace.ENABLED)status.put("performanceEnabled",true);
-                    reply(out,200,"application/json",status.toString());return;
+                    reply(out,200,"application/json",status().toString());return;
                 }
                 if(io.github.jqssun.airplay.diagnostics.PerfTrace.ENABLED && method.equals("GET")){
                     if(path.equals("/api/performance/clock")){
@@ -151,15 +159,11 @@ final class GlassRemoteServer implements AutoCloseable {
                     if(!runNative(path.endsWith("start")?tv::startPairing:tv::connect)){reply(out,503,"application/json","{\"error\":\"The TV is busy. Try again shortly.\"}");return;}
                 }
                 else if(path.equals("/api/key")){
-                    Integer code=KEYS.get(data.optString("key"));if(code==null){reply(out,400,"text/plain","Unknown button");return;}
-                    boolean hold=data.optBoolean("long")&&(code==23||code==66);
-                    // Accepted is not done: the reply goes out at once and the
-                    // key follows in order; failures show up in /api/status.
-                    Work keyWork=()->{if(code==CONTROL_CENTER)tv.toggleControlCenter();else if(hold)tv.longPress(code);else tv.key(code);};
-                    if(io.github.jqssun.airplay.diagnostics.PerfTrace.ENABLED)
-                        keyWork=measuredKey(keyWork,performanceReceived,code,data.optJSONObject("_perf"));
-                    if(!runCommand(keyWork)){reply(out,503,"application/json","{\"error\":\"The TV is busy. Try again shortly.\"}");return;}
-                    reply(out,202,"application/json","{\"ok\":true}");return;
+                    switch(pressKey(data,performanceReceived)){
+                        case 400:reply(out,400,"text/plain","Unknown button");return;
+                        case 503:reply(out,503,"application/json","{\"error\":\"The TV is busy. Try again shortly.\"}");return;
+                        default:reply(out,202,"application/json","{\"ok\":true}");return;
+                    }
                 }
                 else if(path.equals("/api/text")){
                     String text=data.optString("text");
@@ -204,18 +208,116 @@ final class GlassRemoteServer implements AutoCloseable {
                     .put("icons",new org.json.JSONArray().put(new JSONObject().put("src","/icon.png").put("sizes","180x180").put("type","image/png")));
                 reply(out,200,type,manifest.toString().getBytes(StandardCharsets.UTF_8),"");return;
             }
-            try(InputStream asset=context.getAssets().open("remote/"+file)){
-                ByteArrayOutputStream data=new ByteArrayOutputStream();byte[] buffer=new byte[8192];int n;while((n=asset.read(buffer))!=-1)data.write(buffer,0,n);
-                byte[] bytes=data.toByteArray();
+            if(file.equals("index.html")){
+                Page page=page();
+                String install=queryValue(query,"install");
+                boolean installable=installValid(install);
+                // Everything the remote needs is in this one reply, down to
+                // the TV's status, so its buttons work as soon as it shows.
+                JSONObject boot=new JSONObject().put("authenticated",authenticated);
+                boolean ready=false;
+                if(authenticated){JSONObject status=status();ready=status.getBoolean("connected");boot.put("status",status);}
+                String html=page.html.replace(BOOT,boot.toString().replace("<","\\u003c"));
                 // iOS reads the manifest link once, as the page loads; put the
                 // install token in it server-side so Add to Home Screen keeps it.
-                String install=queryValue(query,"install");
-                if(file.equals("index.html")&&installValid(install))
-                    bytes=new String(bytes,StandardCharsets.UTF_8).replace("href=\"/manifest.webmanifest\"","href=\"/manifest.webmanifest?install="+install+"\"").getBytes(StandardCharsets.UTF_8);
-                reply(out,200,type,bytes,"");
+                if(installable)
+                    html=html.replace("href=\"/manifest.webmanifest\"","href=\"/manifest.webmanifest?install="+install+"\"");
+                // Safari's 'self' does not cover ws: on every version.
+                String socketSource=host.matches("[0-9A-Za-z.:\\[\\]]+")?" ws://"+host:"";
+                reply(out,200,type,html.getBytes(StandardCharsets.UTF_8),"",csp(" '"+page.scriptHash+"'"," '"+page.styleHash+"'",socketSource),
+                    // A paired phone keeps the working remote and opens it without asking
+                    // the TV. The page checks the TV right away, and replaces itself
+                    // when the TV has a newer one. Never one with a code in its address.
+                    ready&&!installable&&queryValue(query,"pair")==null?KEEP:NO_STORE);return;
             }
+            reply(out,200,type,asset(file),"");
         }catch(Exception error){try{reply(socket.getOutputStream(),409,"application/json",new JSONObject().put("error",error instanceof IOException?error.getMessage():"Request could not be completed.").toString());}catch(Exception ignored){}
-        }finally{sockets.remove(socket);release(socket.getInetAddress().getHostAddress());try{socket.close();}catch(IOException ignored){}}
+        }finally{if(!staysOpen)finish(socket);}
+    }
+    private void finish(Socket socket){sockets.remove(socket);release(socket.getInetAddress().getHostAddress());try{socket.close();}catch(IOException ignored){}}
+
+    /** Upgrades to one connection that carries every press and status check
+     *  while the remote is open, so a press costs one packet instead of a new
+     *  connection. Same rules as the requests it stands in for: this TV's
+     *  address, this page's origin, a paired phone, the same rate limit. */
+    private boolean openLive(Socket socket,OutputStream out,Map<String,String> headers,String ip,String origin)throws Exception{
+        String key=headers.get("sec-websocket-key"),cookies=headers.getOrDefault("cookie","");
+        if(origin==null){reply(out,403,"text/plain","Use the remote page.");return false;}
+        if(!"websocket".equalsIgnoreCase(headers.get("upgrade"))||!"13".equals(headers.get("sec-websocket-version"))||key==null||key.length()!=24){reply(out,400,"text/plain","Bad request");return false;}
+        LiveSocket phone=new LiveSocket(new BufferedInputStream(socket.getInputStream(),512),out);
+        try{live.execute(()->{
+            try{
+                out.write(("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: "+LiveSocket.accept(key)+"\r\n\r\n").getBytes(StandardCharsets.US_ASCII));out.flush();
+                socket.setSoTimeout(LIVE_IDLE_MS);
+                String text;while(!closed&&(text=phone.read())!=null)if(!answer(phone,text,cookies,ip))break;
+            }catch(Exception gone){/* closed, asleep or not a browser: the page reconnects */}
+            finally{finish(socket);}
+        });}catch(RejectedExecutionException full){reply(out,503,"text/plain","Too many phones are connected.");return false;}
+        return true;
+    }
+    /** Answers {"id":n,...}: a press if it names a key, else a status check.
+     *  False ends the connection. */
+    private boolean answer(LiveSocket phone,String text,String cookies,String ip)throws Exception{
+        final long received=io.github.jqssun.airplay.diagnostics.PerfTrace.begin();
+        JSONObject data=new JSONObject(text),result;int code;
+        // Checked every time: "Forget paired phones" also ends open connections.
+        boolean paired=hasCookie(cookies);
+        if(!paired){code=401;result=new JSONObject().put("authenticated",false);}
+        else if(limited(rates,ip,100,10000)){code=429;result=new JSONObject().put("error","Too many requests. Try again shortly.");}
+        else if(data.has("key")){
+            code=pressKey(data,received);
+            result=code==202?new JSONObject().put("ok",true):new JSONObject().put("error",code==503?"The TV is busy. Try again shortly.":"Unknown button");
+        }else{code=200;result=status();}
+        phone.write(new JSONObject().put("id",data.optInt("id")).put("code",code).put("result",result).toString());
+        return paired;
+    }
+    private JSONObject status()throws Exception{
+        // The phone just opened its remote, or still has it open. Queued with
+        // the presses, so it is done before the first one.
+        if(tv.connected&&!warming){warming=true;try{commands.execute(()->{try{tv.warm();}catch(RuntimeException e){Log.w("GlassRemote","Warm-up failed",e);}finally{warming=false;}});}catch(RejectedExecutionException busy){warming=false;}}
+        JSONObject status=new JSONObject().put("authenticated",true).put("connected",tv.connected).put("paired",tv.isPaired()).put("pairing",tv.pairing)
+            .put("keyboardReady",tv.keyboardReady()).put("message",operationError.isEmpty()?tv.message:operationError);
+        status.put("page",page().id);
+        if(io.github.jqssun.airplay.diagnostics.PerfTrace.ENABLED)status.put("performanceEnabled",true);
+        return status;
+    }
+    private volatile boolean warming;
+    /** Queues a press and answers at once: 202, 400 (no such button) or 503.
+     *  Accepted is not done: presses run in order, and a failure shows up in
+     *  the status. */
+    private int pressKey(JSONObject data,long received){
+        Integer code=KEYS.get(data.optString("key"));if(code==null)return 400;
+        boolean hold=data.optBoolean("long")&&(code==23||code==66);
+        Work work=()->{if(code==CONTROL_CENTER)tv.toggleControlCenter();else if(hold)tv.longPress(code);else tv.key(code);};
+        if(io.github.jqssun.airplay.diagnostics.PerfTrace.ENABLED)work=measuredKey(work,received,code,data.optJSONObject("_perf"));
+        return runCommand(work)?202:503;
+    }
+    private byte[] asset(String file)throws IOException{
+        try(InputStream asset=context.getAssets().open("remote/"+file)){
+            ByteArrayOutputStream data=new ByteArrayOutputStream();byte[] buffer=new byte[8192];int n;while((n=asset.read(buffer))!=-1)data.write(buffer,0,n);
+            return data.toByteArray();
+        }
+    }
+    /** The remote's page with its style and script inside it. */
+    static final class Page{
+        final String html,styleHash,scriptHash,id;
+        Page(String index,String style,String script)throws Exception{
+            styleHash=sha256(style);scriptHash=sha256(script);
+            html=index.replace("<link rel=\"stylesheet\" href=\"/style.css\">","<style>"+style+"</style>")
+                .replace("<script src=\"/app.js\" defer></script>","<script type=\"application/json\" id=\"boot\">"+BOOT+"</script><script>"+script+"</script>");
+            id=sha256(html).substring(7,19);
+        }
+        private static String sha256(String text)throws Exception{
+            return "sha256-"+Base64.getEncoder().encodeToString(MessageDigest.getInstance("SHA-256").digest(text.getBytes(StandardCharsets.UTF_8)));
+        }
+    }
+    static final String BOOT="{{boot}}";
+    private volatile Page page;
+    private Page page()throws Exception{
+        Page p=page;
+        if(p==null)page=p=new Page(new String(asset("index.html"),StandardCharsets.UTF_8),
+            new String(asset("style.css"),StandardCharsets.UTF_8),new String(asset("app.js"),StandardCharsets.UTF_8));
+        return p;
     }
     private static String queryValue(String query,String key){
         for(String part:query.split("&")){int eq=part.indexOf('=');if(eq>0&&part.substring(0,eq).equals(key))return part.substring(eq+1);}
@@ -223,10 +325,14 @@ final class GlassRemoteServer implements AutoCloseable {
     }
     private boolean hasCookie(String cookies)throws Exception{PairingBook book=access();for(String cookie:cookies.split(";")){String value=cookie.trim();if(value.startsWith("glass_remote=")&&book.isDevice(value.substring(13)))return true;}return false;}
     private static boolean constant(String a,String b){return MessageDigest.isEqual(a.getBytes(StandardCharsets.UTF_8),b.getBytes(StandardCharsets.UTF_8));}
-    private static boolean allowedHost(String host){
+    /** Only the TV's own addresses. {@code local}, the address this phone
+     *  connected to, is one of them and nearly always the one it asked for;
+     *  any other is looked up among the network interfaces. */
+    static boolean allowedHost(String host,InetAddress local){
         if(!host.endsWith(":"+PORT))return false;String name=host.substring(0,host.length()-(":"+PORT).length());
         if(name.startsWith("[")&&name.endsWith("]"))name=name.substring(1,name.length()-1);
         if(name.equals("::1")||name.equals("127.0.0.1")||name.equals("localhost")||name.equals("10.0.2.2"))return true;
+        if(local!=null&&!local.isAnyLocalAddress()&&name.equals(local.getHostAddress()))return true;
         String numeric=name;
         int scope=numeric.indexOf('%');if(scope>=0)numeric=numeric.substring(0,scope);
         if(numeric.indexOf(':')<0&&!numeric.matches("[0-9.]+"))return false;
@@ -280,13 +386,34 @@ final class GlassRemoteServer implements AutoCloseable {
         try{nativeWork.execute(()->{operationError="";try{work.run();}catch(Exception e){Log.w("GlassRemote","TV control operation failed",e);operationError=e instanceof javax.net.ssl.SSLException || e instanceof java.net.SocketException || e instanceof java.net.SocketTimeoutException || e.getMessage()==null ? "TV controls are unavailable. Try connecting again." : e.getMessage();}});return true;}
         catch(RejectedExecutionException full){return false;}
     }
-    private static String readLine(InputStream in,int limit)throws IOException{ByteArrayOutputStream out=new ByteArrayOutputStream();int prev=-1;for(int i=0;i<limit;i++){int b=in.read();if(b<0)throw new EOFException();if(b=='\n'){if(prev!='\r')throw new IOException("Invalid line");byte[] data=out.toByteArray();return new String(data,0,data.length-1,StandardCharsets.US_ASCII);}out.write(b);prev=b;}throw new IOException("Line too long");}
+    /** One CRLF-ended line. {@code in} is buffered, so this reads ahead only
+     *  as far as the bytes that already arrived. */
+    private static String readLine(InputStream in,int limit)throws IOException{
+        byte[] line=new byte[128];int size=0;
+        for(int i=0;i<limit;i++){
+            int b=in.read();
+            if(b<0)throw new EOFException();
+            if(b=='\n'){if(size==0||line[size-1]!='\r')throw new IOException("Invalid line");return new String(line,0,size-1,StandardCharsets.US_ASCII);}
+            if(size==line.length)line=Arrays.copyOf(line,size*2);
+            line[size++]=(byte)b;
+        }
+        throw new IOException("Line too long");
+    }
     private static void reply(OutputStream out,int code,String type,String body)throws IOException{reply(out,code,type,body.getBytes(StandardCharsets.UTF_8),"");}
     private static void reply(OutputStream out,int code,String type,String body,String extra)throws IOException{reply(out,code,type,body.getBytes(StandardCharsets.UTF_8),extra);}
-    private static void reply(OutputStream out,int code,String type,byte[] body,String extra)throws IOException{
-        String csp="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; manifest-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
-        String header="HTTP/1.1 "+code+" "+(code==200?"OK":code==202?"Accepted":"Error")+"\r\nContent-Type: "+type+"\r\nContent-Length: "+body.length+"\r\nConnection: close\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nReferrer-Policy: no-referrer\r\nContent-Security-Policy: "+csp+"\r\n"+extra+"\r\n";
-        out.write(header.getBytes(StandardCharsets.US_ASCII));out.write(body);out.flush();
+    private static String csp(String script,String style,String connect){
+        return "default-src 'none'; script-src 'self'"+script+"; style-src 'self'"+style+"; img-src 'self'; connect-src 'self'"+connect+"; manifest-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
     }
-    @Override public void close(){closed=true;if(server!=null)try{server.close();}catch(IOException ignored){}for(Socket s:sockets)try{s.close();}catch(IOException ignored){}requests.shutdownNow();nativeWork.shutdownNow();commands.shutdownNow();tv.close();}
+    private static final String CSP=csp("","","");
+    private static void reply(OutputStream out,int code,String type,byte[] body,String extra)throws IOException{reply(out,code,type,body,extra,CSP);}
+    private static final String NO_STORE="no-store",KEEP="private, max-age=2592000";
+    private static void reply(OutputStream out,int code,String type,byte[] body,String extra,String csp)throws IOException{reply(out,code,type,body,extra,csp,NO_STORE);}
+    private static void reply(OutputStream out,int code,String type,byte[] body,String extra,String csp,String keep)throws IOException{
+        String header="HTTP/1.1 "+code+" "+(code==200?"OK":code==202?"Accepted":"Error")+"\r\nContent-Type: "+type+"\r\nContent-Length: "+body.length+"\r\nConnection: close\r\nCache-Control: "+keep+"\r\nX-Content-Type-Options: nosniff\r\nReferrer-Policy: no-referrer\r\nContent-Security-Policy: "+csp+"\r\n"+extra+"\r\n";
+        // One write, so the reply is not split over two packets.
+        byte[] head=header.getBytes(StandardCharsets.US_ASCII),all=Arrays.copyOf(head,head.length+body.length);
+        System.arraycopy(body,0,all,head.length,body.length);
+        out.write(all);out.flush();
+    }
+    @Override public void close(){closed=true;if(server!=null)try{server.close();}catch(IOException ignored){}for(Socket s:sockets)try{s.close();}catch(IOException ignored){}requests.shutdownNow();live.shutdownNow();nativeWork.shutdownNow();commands.shutdownNow();tv.close();}
 }

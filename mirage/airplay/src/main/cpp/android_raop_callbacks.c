@@ -90,7 +90,12 @@ void android_callbacks_init(android_callback_ctx_t *ctx, JNIEnv *env, jobject ca
     memset(ctx->registered_keys, 0, sizeof(ctx->registered_keys));
 
     pthread_mutex_init(&ctx->playback_info_lock, NULL);
-    pthread_cond_init(&ctx->play_ready_cond, NULL);
+    /* the wall clock jumps when the TV learns the time after a start */
+    pthread_condattr_t steady;
+    pthread_condattr_init(&steady);
+    pthread_condattr_setclock(&steady, CLOCK_MONOTONIC);
+    pthread_cond_init(&ctx->play_ready_cond, &steady);
+    pthread_condattr_destroy(&steady);
     ctx->play_ready = 0;
     ctx->stopping = 0;
     ctx->playback_position = 0.0;
@@ -415,7 +420,7 @@ static void _video_play(void *cls, const char *location, const float start_posit
 static void _video_wait_ready(void *cls) {
     android_callback_ctx_t *ctx = (android_callback_ctx_t *)cls;
     struct timespec ts;
-    clock_gettime(CLOCK_REALTIME, &ts);
+    clock_gettime(CLOCK_MONOTONIC, &ts);
     ts.tv_sec += PLAY_HOLD_SEC;
     int timed_out = 0;
     pthread_mutex_lock(&ctx->playback_info_lock);

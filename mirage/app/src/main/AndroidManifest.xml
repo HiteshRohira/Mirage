@@ -230,6 +230,9 @@
             <meta-data android:name="android.accessibilityservice" android:resource="@xml/settings_key_service" />
         </service>
 
+        <!-- The phone remote's direct line to Control Center. -->
+        <service android:name=".ControlCenterService" android:exported="false" />
+
         <!-- Background host for the AirPlay engine and phone remote. Not
              exported; started by the launcher and the boot receiver below. -->
         <service
@@ -257,6 +260,11 @@
             <intent-filter><action android:name="android.view.InputMethod" /></intent-filter>
             <meta-data android:name="android.view.im" android:resource="@xml/remote_input_method" />
         </service>
+        <!-- Installed by LauncherActivity after Home is up. -->
+        <provider
+            android:name="androidx.startup.InitializationProvider"
+            android:authorities="${applicationId}.androidx-startup"
+            tools:node="remove" />
     </application>
 
 </manifest>

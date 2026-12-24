@@ -21,6 +21,10 @@ int main(int argc,char **argv) {
     const char *salt_out,*b_out;int salt_len,b_len;
     assert(!srp_new_user(session,server,"alice","1234",&salt_out,&salt_len,&b_out,&b_len));
     free((void *)b_out);
+    for(int i=0;i<1500;i++){ // the salt or verifier starts with a zero in about one of 128 (patch 0038)
+        assert(!srp_new_user(session,server,"alice","1234",&salt_out,&salt_len,&b_out,&b_len));
+        assert(salt_len==16||salt_out[-1]==0);free((void *)b_out);
+    }
     unsigned char zero_secret[40]={0},zero_key[16],zero_iv[16],zero_pub[32]={1};
     derive("Pair-Setup-AES-Key",zero_secret,zero_key);
     derive("Pair-Setup-AES-IV",zero_secret,zero_iv);zero_iv[15]++;

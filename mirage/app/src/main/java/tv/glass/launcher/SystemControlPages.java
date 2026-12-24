@@ -14,7 +14,7 @@ import java.util.concurrent.*;
 /** In-sheet device pages. Only explicit user actions change system state. */
 final class SystemControlPages {
     interface WifiBackend { JSONObject request(JSONObject request)throws Exception; }
-    private final Activity activity;
+    private final Context activity;
     private final WifiBackend wifi;
     private final Handler handler=new Handler(Looper.getMainLooper());
     private ExecutorService worker;
@@ -28,8 +28,8 @@ final class SystemControlPages {
     private boolean busy;
     /** One-line page status, shown under the sheet title. */
     private java.util.function.Consumer<String> status=text->{};
-    SystemControlPages(Activity activity){this(activity,request->WifiControlClient.request(activity,request));}
-    SystemControlPages(Activity activity,WifiBackend wifi){this.activity=activity;this.wifi=wifi;}
+    SystemControlPages(Context activity){this(activity,request->WifiControlClient.request(activity,request));}
+    SystemControlPages(Context activity,WifiBackend wifi){this.activity=activity;this.wifi=wifi;}
     void onStatus(java.util.function.Consumer<String> listener){status=listener;}
     View wifi(Runnable fallback) {
         cancel();this.fallback=fallback;page=column();

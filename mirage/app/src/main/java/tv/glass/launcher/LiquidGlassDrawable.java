@@ -4,8 +4,6 @@ import android.graphics.Bitmap;
 import android.graphics.BitmapShader;
 import android.graphics.Canvas;
 import android.graphics.ColorFilter;
-import android.graphics.ColorMatrix;
-import android.graphics.ColorMatrixColorFilter;
 import android.graphics.LinearGradient;
 import android.graphics.Matrix;
 import android.graphics.Outline;
@@ -36,15 +34,15 @@ final class LiquidGlassDrawable extends Drawable {
     enum Style { PANEL, SURFACE, ROW, SELECTED }
 
     /** Panel tint is opaque RGB; its alpha comes from {@link #PANEL_ALPHA}. */
-    private static final int PANEL_FILL = 0xFF17181D;
+    static final int PANEL_FILL = 0xFF17181D;
     private static final int PANEL_ALPHA = 0xF2;
-    private static final int PANEL_ALPHA_ON_BACKDROP = 0xD1;
+    static final int PANEL_ALPHA_ON_BACKDROP = 0xD1;
     private static final int SURFACE_FILL = 0x1CFFFFFF;
     private static final int ROW_FILL = 0x14FFFFFF;
     private static final int SELECTED_FILL = 0xFFF2F1F4;
     /** Top-to-bottom hairline for panels and surfaces; rows have none. */
     private static final int[] RIM = {0x38FFFFFF, 0x14FFFFFF};
-    private static final long BACKDROP_FADE_MS = 180;
+    private static final long BACKDROP_FADE_MS = NavigationMotion.ms(180);
 
     private Style style;
     private final float radius;
@@ -97,13 +95,6 @@ final class LiquidGlassDrawable extends Drawable {
                 backdropPaint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
                 backdropMatrix = new Matrix();
                 location = new int[2];
-                ColorMatrix tone = new ColorMatrix();
-                tone.setSaturation(1.15f);
-                // Darker than the scene, so a bright tile behind stays muted.
-                ColorMatrix darken = new ColorMatrix();
-                darken.setScale(.78f, .78f, .78f, 1f);
-                tone.postConcat(darken);
-                backdropPaint.setColorFilter(new ColorMatrixColorFilter(tone));
             }
             backdropPaint.setShader(new BitmapShader(bitmap, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP));
             // A replacement capture swaps in place; only the first one fades.
@@ -140,7 +131,7 @@ final class LiquidGlassDrawable extends Drawable {
         if (style == Style.PANEL) {
             fillAlpha = PANEL_ALPHA;
             if (backdrop != null && host != null) {
-                float t = Math.min(1f, (SystemClock.uptimeMillis() - backdropShownAt) / (float) BACKDROP_FADE_MS);
+                float t = NavigationMotion.INSTANT ? 1f : Math.min(1f, (SystemClock.uptimeMillis() - backdropShownAt) / (float) BACKDROP_FADE_MS);
                 // Align the capture with the screen. The resting position is
                 // used, so the short slide-in moves the blur with the sheet.
                 host.getLocationInWindow(location);
@@ -152,13 +143,16 @@ final class LiquidGlassDrawable extends Drawable {
                 backdropPaint.getShader().setLocalMatrix(backdropMatrix);
                 backdropPaint.setAlpha(Math.round(255 * t * alpha / 255f));
                 canvas.drawRoundRect(rect, radius, radius, backdropPaint);
-                fillAlpha = Math.round(PANEL_ALPHA + (PANEL_ALPHA_ON_BACKDROP - PANEL_ALPHA) * t);
+                // The picture holds the tint already.
+                fillAlpha = Math.round(PANEL_ALPHA * (1f - t));
                 if (t < 1f) invalidateSelf();
             }
         }
-        fill.setColor(color);
-        fill.setAlpha(fillAlpha * alpha / 255);
-        canvas.drawRoundRect(rect, radius, radius, fill);
+        if (fillAlpha > 0) {
+            fill.setColor(color);
+            fill.setAlpha(fillAlpha * alpha / 255);
+            canvas.drawRoundRect(rect, radius, radius, fill);
+        }
         if (!hasRim()) return;
         rim.setAlpha(alpha);
         float inset = rimWidth / 2f;
@@ -188,9 +182,7 @@ final class LiquidGlassDrawable extends Drawable {
         colorFilter = cf;
         fill.setColorFilter(cf);
         rim.setColorFilter(cf);
-        // The backdrop keeps its own tone filter; dim it with the rest by
-        // folding the external filter in only when one is set.
-        if (backdropPaint != null && cf != null) backdropPaint.setColorFilter(cf);
+        if (backdropPaint != null) backdropPaint.setColorFilter(cf);
         invalidateSelf();
     }
 

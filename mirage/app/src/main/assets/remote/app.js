@@ -50,15 +50,56 @@ function paintDock(){document.querySelectorAll('.key').forEach((b,i)=>{const key
 // ── Network ──
 // Every request has a deadline, so a dropped connection (phone or TV asleep,
 // Wi-Fi change) fails and recovers instead of holding the key queue forever.
-async function api(path,data,timeoutMs=8000){
-  const abort=new AbortController(),timer=setTimeout(()=>abort.abort(),timeoutMs);
+async function api(path,data,timeoutMs=8000,abort=new AbortController()){
+  const timer=setTimeout(()=>abort.abort(),timeoutMs);
   let response;
   try{response=await fetch('/api/'+path,{method:data===undefined?'GET':'POST',headers:data===undefined?{}:{'Content-Type':'application/json'},body:data===undefined?undefined:JSON.stringify(data),credentials:'same-origin',cache:'no-store',signal:abort.signal});}
   catch(e){throw new Error(e?.name==='AbortError'?'The TV didn’t answer. Check that it’s on and using the same Wi‑Fi.':'Can’t reach the TV. Check that it’s on and using the same Wi‑Fi.');}
   finally{clearTimeout(timer);}
   let result;try{result=await response.json();}catch{throw new Error('The TV couldn’t do that. Try again.');}
-  if(response.status===401){authenticated=false;refused=true;render();throw new Error(result.error||'Enter the pairing code from your TV.');}
-  if(!response.ok)throw new Error(result.error||'The TV couldn’t do that. Try again.');return result;
+  return settle(response.status,result);
+}
+// The TV's answer, however it came: its result, or an error worth showing.
+function settle(code,result){
+  if(code===401){authenticated=false;refused=true;render();throw new Error(result.error||'Enter the pairing code from your TV.');}
+  if(code<200||code>299)throw new Error(result.error||'The TV couldn’t do that. Try again.');
+  return result;
+}
+
+// ── Live connection: one WebSocket while the remote is on screen ──
+// A press is then a single message over an open line. Until it is open, or
+// where it cannot be, presses go as ordinary requests.
+let live=null,liveIds=0,liveRefusedAt=0,checked=false;
+function openLive(){
+  closeLive();
+  if(!authenticated||document.hidden||!('WebSocket' in window)||Date.now()-liveRefusedAt<10000)return;
+  let socket;try{socket=new WebSocket('ws://'+location.host+'/api/live');}catch{return;}
+  const line=live={socket,open:false,waiting:new Map()};
+  socket.onopen=()=>{line.open=true;if(!checked){checked=true;poll();}};
+  socket.onmessage=e=>{let answer;try{answer=JSON.parse(e.data);}catch{return;}
+    const waiting=line.waiting.get(answer.id);if(waiting){line.waiting.delete(answer.id);clearTimeout(waiting.timer);waiting.resolve(answer);}};
+  socket.onclose=()=>lost(line);
+}
+// Not closed by us: find out what happened, which also opens the next one.
+function lost(line){
+  const worked=line.open;drop(line);
+  if(!worked)liveRefusedAt=Date.now();else if(!document.hidden)poll();
+}
+function closeLive(){if(live)drop(live);}
+function drop(line){
+  if(live===line)live=null;
+  line.open=false;line.socket.onclose=null;try{line.socket.close();}catch{}
+  // A press that got no answer may still have arrived: never send it twice.
+  for(const waiting of line.waiting.values()){clearTimeout(waiting.timer);waiting.reject(new Error('The TV didn’t answer. Try that again.'));}
+  line.waiting.clear();
+}
+async function ask(message,timeoutMs){
+  const line=live,id=++liveIds;
+  const answer=await new Promise((resolve,reject)=>{
+    line.waiting.set(id,{resolve,reject,timer:setTimeout(()=>lost(line),timeoutMs)});
+    try{line.socket.send(JSON.stringify({...message,id}));}catch{drop(line);}
+  });
+  return settle(answer.code,answer.result);
 }
 // The TV's stock setup messages are worded for Android; ours are plainer. Real errors still show.
 const STOCK_MESSAGE=/^(Enable TV controls once|Approve the Android debugging|Connected$)/;
@@ -112,17 +153,22 @@ function renderSetup(ready){
   $('reconnect').hidden=!(authenticated&&!connected&&paired);
   $('closeNative').hidden=!(ready||paired);
 }
-let polling=false;
+// Only the newest check counts. One that was under way when the phone slept can
+// take many seconds to fail, so coming back starts a new one instead of waiting.
+let pollAbort=null,resumedAt=0;
 async function poll(){
-  clearTimeout(pollTimer);
-  if(polling)return;   // visibility changes can ask again while one is in flight
-  polling=true;refused=false;
-  try{const was=connected;lastStatus=await api('status');authenticated=true;reachable=true;connected=lastStatus.connected;if(connected&&!was)feedback('');
-    // A paired phone reconnects on its own after the TV restarts.
-    if(!connected&&lastStatus.paired&&!lastStatus.pairing&&!busy&&Date.now()-lastReconnect>10000){lastReconnect=Date.now();api('reconnect',{}).catch(()=>{});}
-  }catch(error){connected=false;reachable=refused&&!authenticated;}   // the notice on the main screen says what to do
-  polling=false;
+  clearTimeout(pollTimer);pollAbort?.abort();
+  const abort=pollAbort=new AbortController();refused=false;
+  let status,failed=false;
+  try{status=live?.open?await ask({},3000):await api('status',undefined,3000,abort);}
+  catch{failed=true;}
+  if(abort!==pollAbort)return;   // also when a lost live connection has already asked again
+  // Wi-Fi may need a moment after the phone wakes: try again before saying so.
+  if(failed&&!refused&&polled&&Date.now()-resumedAt<4000){pollTimer=setTimeout(poll,150);return;}
+  if(failed){connected=false;reachable=refused&&!authenticated;}   // the notice on the main screen says what to do
+  else showStatus(status);
   polled=true;
+  if(authenticated&&!failed&&!live)openLive();
   render();
   if(connected&&lastStatus?.performanceEnabled&&!performanceLoading&&!performanceDiagnostics
       &&new URLSearchParams(location.search).get('perf')==='1'){
@@ -130,7 +176,20 @@ async function poll(){
     import('/perf.js').then(m=>m.create(api)).then(p=>{performanceDiagnostics=p;})
       .catch(()=>{}).finally(()=>{performanceLoading=false;});
   }
-  pollTimer=setTimeout(poll,document.hidden?15000:connected?4000:2000);
+  // While the TV gets its controls back, look often: it takes under a second.
+  pollTimer=setTimeout(poll,document.hidden?15000:connected?4000:authenticated&&reachable&&lastStatus?.paired?500:2000);
+}
+// This phone keeps the page, so the remote opens without waiting for the TV.
+// Fetching it again replaces the copy when the TV has a newer one, and makes
+// the first when iOS opened the page without its cookie.
+let pageId=null;
+function keepPage(id){pageId=id;fetch(location.href,{cache:'reload',credentials:'same-origin'}).catch(()=>{});}
+function showStatus(status){
+  const was=connected;
+  lastStatus=status;authenticated=true;reachable=true;connected=status.connected;if(connected&&!was)feedback('');
+  if(connected&&status.page&&status.page!==pageId)keepPage(status.page);
+  // A paired phone reconnects on its own after the TV restarts.
+  if(!connected&&status.paired&&!status.pairing&&!busy&&Date.now()-lastReconnect>10000){lastReconnect=Date.now();api('reconnect',{}).catch(()=>{});}
 }
 async function action(fn){if(busy)return;busy=true;feedback('');try{await fn();}catch(e){feedback(e.message);}finally{busy=false;}}
 
@@ -225,16 +284,21 @@ $('openLayout').addEventListener('click',()=>{picked=null;paintTiles();openSheet
 $('closeLayout').addEventListener('click',closeSheets);
 $('resetLayout').addEventListener('click',()=>{layout=[...DEFAULT_LAYOUT];picked=null;store.set('glass.buttons',JSON.stringify(layout));paintDock();paintTiles();haptic();});
 
-// ── Keys: one in-flight queue so presses arrive in order; drop floods.
-// The TV accepts a key at once and presses it in order, so this queue drains
-// quickly; it only backs up when the TV is unreachable.
-let commandQueue=Promise.resolve(),queued=0;
+// ── Keys ──
+// Over the live connection presses go out the moment they are made; it keeps
+// them in order. As ordinary requests they wait for each other to do the same.
+// The TV answers before it presses, so few are ever waiting: drop floods.
+let commandQueue=Promise.resolve(),queued=0,requested=0;
 function sendKey(key,long=false){
   if(!connected||queued>12)return;
-  queued++;haptic();
+  queued++;
   const body=long?{key,long:true}:{key};
-  const stamp=performanceDiagnostics?.capture();
-  commandQueue=commandQueue.then(()=>api('key',performanceDiagnostics?.decorate(body,stamp)??body,4000)).catch(e=>feedback(e.message)).finally(()=>queued--);
+  const press=performanceDiagnostics?.decorate(body,performanceDiagnostics.capture())??body;
+  let sent;
+  if(live?.open&&!requested)sent=ask(press,2500);
+  else{requested++;sent=commandQueue=commandQueue.catch(()=>{}).then(()=>api('key',press,4000)).finally(()=>requested--);}
+  sent.catch(e=>feedback(e.message)).finally(()=>queued--);
+  haptic();
 }
 const LONG_PRESS_MS=600;
 const repeatable=new Set(['volumeUp','volumeDown','delete','rewind','forward']);
@@ -304,7 +368,11 @@ document.addEventListener('touchmove',e=>{if(!e.target.closest('.sheet'))e.preve
 document.addEventListener('gesturestart',e=>e.preventDefault());
 document.addEventListener('dblclick',e=>e.preventDefault(),{passive:false});
 addEventListener('blur',cancelTouches);addEventListener('pagehide',cancelTouches);
-document.addEventListener('visibilitychange',()=>{cancelTouches();if(!document.hidden)poll();});
+// The connection does not survive the phone sleeping, though it can look as if
+// it did: always start a new one. The last known state stays usable meanwhile.
+function resume(){resumedAt=Date.now();liveRefusedAt=0;openLive();poll();}
+document.addEventListener('visibilitychange',()=>{cancelTouches();if(document.hidden)closeLive();else resume();});
+addEventListener('pageshow',e=>{if(e.persisted)resume();});addEventListener('pagehide',closeLive);
 // A computer or phone keyboard drives the TV, except in a sheet and on a focused button.
 addEventListener('keydown',event=>{if(sheetOpen()||['INPUT','TEXTAREA'].includes(event.target.tagName)||([' ','Enter'].includes(event.key)&&event.target.closest('button')))return;const key={ArrowUp:'up',ArrowDown:'down',ArrowLeft:'left',ArrowRight:'right',Enter:'ok',Escape:'back',Backspace:'back',' ':'playPause'}[event.key];if(key){event.preventDefault();sendKey(key);}});
 // ── Pairing from the QR code and Home Screen install ──
@@ -345,9 +413,17 @@ $('shareNow').addEventListener('click',async()=>{
 });
 if(!navigator.share){$('shareNow').hidden=true;$('installLater').textContent='Got it';$('installLater').className='primary';}
 
-paintDock();paintSettings();paintPin();fitPad();render();
+// The page arrives with the TV's status in it, so its buttons can work at once.
+let boot={};try{boot=JSON.parse($('boot').textContent);}catch{}
+// A page this phone kept has the status of last time, so the TV is asked as soon
+// as the connection opens; as after sleep, buttons stay usable meanwhile.
+if(boot.authenticated&&boot.status){pageId=boot.status.page;showStatus(boot.status);polled=true;resumedAt=Date.now();openLive();}
+paintDock();paintSettings();paintPin();render();
+if(!window.ResizeObserver)fitPad();   // else it is called before the first paint
 (async()=>{
-  try{await api('status');authenticated=true;if(pairPin)history.replaceState(null,'','/');}
-  catch{if(!authenticated)await autoPair();}
-  poll();
+  // Opened from the Home Screen, iOS may leave the cookie out of the page's own
+  // request: ask again before treating this phone as unpaired.
+  if(!authenticated)try{await api('status');authenticated=true;}catch{await autoPair();}
+  if(authenticated&&pairPin)history.replaceState(null,'','/');
+  if(!live)poll();else pollTimer=setTimeout(poll,500);
 })();

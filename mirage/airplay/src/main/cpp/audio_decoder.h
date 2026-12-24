@@ -315,8 +315,12 @@ public:
         if (len == 0 || len > INT_MAX - AV_INPUT_BUFFER_PADDING_SIZE) return false;
         const int64_t t0 = monoNs();
 
+        // FFmpeg reads a little past the end of a packet, and wants zeros there
+        mPadded.resize(len + AV_INPUT_BUFFER_PADDING_SIZE);
+        memcpy(mPadded.data(), data, len);
+        memset(mPadded.data() + len, 0, AV_INPUT_BUFFER_PADDING_SIZE);
         // not refcounted
-        mPkt->data = const_cast<uint8_t *>(data);
+        mPkt->data = mPadded.data();
         mPkt->size = (int)len;
         if (avcodec_send_packet(mCtx, mPkt) < 0) return false;
 
@@ -401,6 +405,7 @@ private:
     AVPacket *mPkt = nullptr;        // owned
     AVFrame *mFrame = nullptr;       // owned
     std::vector<int16_t> mPcm;       // interleave scratch
+    std::vector<uint8_t> mPadded;    // the packet with room behind it
     TimelineBuffer &mTimeline;
     LatencyReporter &mLat;
     LogSink &mLog;

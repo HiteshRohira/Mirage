@@ -104,7 +104,8 @@ final class SheetUi {
             caption.setLayoutParams(lp);
         }
         void setCaption(CharSequence value) {
-            caption.setText(value == null ? "" : value);
+            CharSequence text = value == null ? "" : value;
+            if (!TextUtils.equals(caption.getText(), text)) caption.setText(text);
             caption.setVisibility(TextUtils.isEmpty(value) ? View.INVISIBLE : View.VISIBLE);
         }
     }

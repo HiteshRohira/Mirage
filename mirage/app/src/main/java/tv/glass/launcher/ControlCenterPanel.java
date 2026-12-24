@@ -12,7 +12,6 @@ import android.view.ViewGroup;
 import android.view.animation.DecelerateInterpolator;
 import android.view.accessibility.AccessibilityManager;
 import android.widget.FrameLayout;
-import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 import android.widget.Toast;
@@ -30,6 +29,8 @@ final class ControlCenterPanel extends FrameLayout {
         AirPlayMonitorService.Snapshot air(); boolean airLegacyInstalled();
         String bluetoothSummary(); String remoteSummary();
         void network(); void inputs(); void bluetooth(); void settings();
+        /** False where Android's keyboard cannot be used: Wi-Fi then opens elsewhere. */
+        default boolean showsKeyboard(){return true;}
         default boolean hasPictureControl(){return false;}
         default void picture(){}
         void setAirEnabled(boolean on); void restartAir(); void showAirPlayer(); void setAirDebug(boolean on);
@@ -64,15 +65,40 @@ final class ControlCenterPanel extends FrameLayout {
     /** Last AirPlay headline spoken to a screen reader. */
     private String lastAnnounced;
     ControlCenterPanel(Context c,Host host) {
-        super(c);this.host=host;systemPages=c instanceof android.app.Activity?new SystemControlPages((android.app.Activity)c):null;
-        if(systemPages!=null)systemPages.onStatus(status->{if("network".equals(detailKey))detailHeader.setCaption(status);});
+        super(c);this.host=host;systemPages=new SystemControlPages(c);
+        systemPages.onStatus(status->{if("network".equals(detailKey))detailHeader.setCaption(status);});
         setLayoutParams(new FrameLayout.LayoutParams(-1,-1));
-        setVisibility(GONE);setFocusable(true);setClickable(true);
+        setClickable(true);put(false);
         setContentDescription("Control Center");setOnClickListener(v->hide());
-        setBackgroundColor(0x40000000);
+        setBackground(scrim);
     }
+    /** Darkens what the sheet does not hide: everything, or only {@link #scrimArea}
+     *  where Home draws the rest darker itself. */
+    private final android.graphics.drawable.ColorDrawable scrim =
+            new android.graphics.drawable.ColorDrawable(AmbientBackgroundView.SCRIM << 24) {
+        @Override public void draw(android.graphics.Canvas canvas) {
+            if(scrimArea==null){super.draw(canvas);return;}
+            int save=canvas.save();
+            canvas.clipRect(scrimArea);super.draw(canvas);
+            canvas.restoreToCount(save);
+        }
+    };
+    private android.graphics.Rect scrimArea;
+    void scrimOnly(android.graphics.Rect area){scrimArea=area;scrim.invalidateSelf();}
     void prepare(){if(card==null)rebuild();}
-    boolean isVisible(){return getVisibility()==VISIBLE;}
+    private boolean open;
+    boolean isVisible(){return open;}
+    /** Closed, the sheet stays drawn beside the screen: Android forgets the
+     *  picture of a view that is gone, and drawing it again takes most of the
+     *  time it takes to open. There it gets no keys and is not read out. */
+    private void put(boolean open){
+        this.open=open;
+        setTranslationX(open?0:100_000);
+        setFocusable(open);
+        setDescendantFocusability(open?FOCUS_BEFORE_DESCENDANTS:FOCUS_BLOCK_DESCENDANTS);
+        setImportantForAccessibility(open?IMPORTANT_FOR_ACCESSIBILITY_AUTO:IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
+        if(!open && hasFocus())clearFocus();
+    }
     boolean isTransitioning(){return sliding;}
     /** Coalesce Back taps while a page moves, then use the caller's real navigator. */
     boolean deferBack(Runnable action){
@@ -94,13 +120,18 @@ final class ControlCenterPanel extends FrameLayout {
             ((LauncherActivity)getContext()).measurePanel("control_center",this::isVisible,
                     ()->isVisible() && !sliding && card!=null && card.isLaidOut()
                             && card.getAlpha()>=.999f && Math.abs(card.getTranslationX())<.5f && findFocus()!=null);
+        // Reopened before the page it was closed on had been put away.
+        if(!open && detail!=null)toMain();
         returnFocus=anchor;if(key!=null)focusKey=key;
         prepareControls();
-        if(animate&&getContext() instanceof android.app.Activity)GlassBackdrop.captureFor((android.app.Activity)getContext(),card);
+        if(animate)GlassBackdrop.captureFor(getContext(),card);
         else GlassBackdrop.attach(card);
-        setVisibility(VISIBLE);bringToFront();host.shown(true);
+        put(true);
+        ViewGroup in=(ViewGroup)getParent();
+        if(in!=null && in.getChildAt(in.getChildCount()-1)!=this)bringToFront();
+        host.shown(true);
         setAlpha(1f);
-        if(animate){
+        if(animate && !NavigationMotion.INSTANT){
             NativeTheme.sheetIn(card);
             // Fade the drawable without compositing the entire full-screen group.
             getBackground().setAlpha(0);
@@ -108,7 +139,7 @@ final class ControlCenterPanel extends FrameLayout {
             scrimMotion.setDuration(160);
             scrimMotion.addUpdateListener(a->getBackground().setAlpha((Integer)a.getAnimatedValue()));
             scrimMotion.start();
-        } else {getBackground().setAlpha(255);}
+        } else getBackground().setAlpha(255);
         restoreFocus();
         if("airplay".equals(key))post(this::openAirPlay);
     }
@@ -116,12 +147,24 @@ final class ControlCenterPanel extends FrameLayout {
     void hide(boolean restoreReturnFocus){
         if(!isVisible())return;
         stopShortcutCapture();
-        cancelMotion();if(systemPages!=null)systemPages.cancel();setVisibility(GONE);host.shown(false);
+        cancelMotion();systemPages.cancel();
+        open=false;host.shown(false);
         if(restoreReturnFocus && returnFocus!=null && returnFocus.isShown())returnFocus.requestFocus();
+        put(false);
+        // The next opening starts on the main page; have it ready by then.
+        if(detail!=null)post(()->{if(!open && !sliding && detail!=null)toMain();});
+    }
+    private void toMain(){
+        if(detail!=null)card.removeView(detail);
+        detail=null;detailKey=null;settingsChild=null;
+        card.setAlpha(1f);card.setTranslationX(0f);
+        controls.setAlpha(1f);controls.setTranslationX(0f);
+        controls.setDescendantFocusability(ViewGroup.FOCUS_AFTER_DESCENDANTS);
     }
     void refresh(){
-        if(!isVisible() || sliding)return;
+        if(card==null || sliding)return;
         if(detailKey==null)updateTiles();
+        else if(!isVisible())return;
         else if("airplay".equals(detailKey))fillAirPlay();
     }
     /** Status pings update tile text and dots in place; rebuilding the
@@ -358,14 +401,14 @@ final class ControlCenterPanel extends FrameLayout {
         if(s.inSession())return NativeTheme.ACTIVE;
         return s.state==AirPlayStatus.State.READY?NativeTheme.OK:s.state==AirPlayStatus.State.FAILED?NativeTheme.ERROR:NativeTheme.BUSY;
     }
-    void openNetwork(){if(systemPages!=null)openDetail("network","Wi-Fi",systemPages.wifi(host::network));else host.network();}
-    void openInputs(){if(systemPages!=null)openDetail("input","Inputs",systemPages.inputs(host::inputs,this::hide));else host.inputs();}
+    void openNetwork(){if(host.showsKeyboard())openDetail("network","Wi-Fi",systemPages.wifi(host::network));else host.network();}
+    void openInputs(){openDetail("input","Inputs",systemPages.inputs(host::inputs,this::hide));}
     void openPicture(){host.picture();}
     @Override public void onWindowFocusChanged(boolean hasWindowFocus) {
         super.onWindowFocusChanged(hasWindowFocus);
         if (!hasWindowFocus) stopShortcutCapture();
     }
-    @Override protected void onDetachedFromWindow(){stopShortcutCapture();if(systemPages!=null)systemPages.close();super.onDetachedFromWindow();}
+    @Override protected void onDetachedFromWindow(){stopShortcutCapture();systemPages.close();super.onDetachedFromWindow();}
     private void openDetail(String key,String title,View content){ openDetail(key,title,content,true); }
     private void openDetail(String key,String title,View content,boolean animate){
         if (sliding) return;
@@ -394,7 +437,7 @@ final class ControlCenterPanel extends FrameLayout {
             return;
         }
         int distance=px(SHEET_W);
-        if (!animate) {
+        if (!animate || NavigationMotion.INSTANT) {
             controls.setTranslationX(-distance);controls.setAlpha(0f);
             focusDetail(key, content, back);
             return;
@@ -429,15 +472,22 @@ final class ControlCenterPanel extends FrameLayout {
         if(detailKey==null || sliding)return;
         if(capturingShortcut){stopShortcutCapture();return;}
         if (settingsChild != null) { openLauncherSettings(settingsChild); return; }
-        if(systemPages!=null)systemPages.cancel();
-        sliding=true;final LinearLayout old=detail;
+        systemPages.cancel();
+        final LinearLayout old=detail;
+        if(NavigationMotion.INSTANT){
+            controls.setTranslationX(0f);controls.setAlpha(1f);
+            showControls(old);return;
+        }
+        sliding=true;
         controls.animate().translationX(0).alpha(1).setDuration(260).setInterpolator(new DecelerateInterpolator()).start();
-        old.animate().translationX(px(SHEET_W)).setDuration(260).setInterpolator(new DecelerateInterpolator()).withEndAction(()->finishTransition(()->{
-            card.removeView(old);detail=null;detailKey=null;settingsChild=null;
-            controls.setDescendantFocusability(ViewGroup.FOCUS_AFTER_DESCENDANTS);rebuildKeepingPosition();
-        })).start();
+        old.animate().translationX(px(SHEET_W)).setDuration(260).setInterpolator(new DecelerateInterpolator()).withEndAction(()->finishTransition(()->showControls(old))).start();
     }
-    private void rebuildKeepingPosition(){rebuild();restoreFocus();}
+    private void showControls(View old){
+        controls.setDescendantFocusability(ViewGroup.FOCUS_AFTER_DESCENDANTS);
+        detail=null;detailKey=null;settingsChild=null;
+        updateTiles();restoreFocus();
+        card.removeView(old);
+    }
     /** Dispatch both edges to native Appearance widgets without letting the
      *  window's fallback focus search reach the home screen at a slider edge. */
     boolean dispatchAppearanceWidgetKey(KeyEvent event){
@@ -459,7 +509,7 @@ final class ControlCenterPanel extends FrameLayout {
             if(key==KeyEvent.KEYCODE_BACK || key==KeyEvent.KEYCODE_ESCAPE)deferBack(()->key(key));
             return true;
         }
-        if(key==KeyEvent.KEYCODE_BACK || key==KeyEvent.KEYCODE_ESCAPE){if(systemPages!=null && systemPages.back())return true;if(detailKey!=null)backToControls();else hide();return true;}
+        if(key==KeyEvent.KEYCODE_BACK || key==KeyEvent.KEYCODE_ESCAPE){if(systemPages.back())return true;if(detailKey!=null)backToControls();else hide();return true;}
         if(detailKey!=null){
             if(key==KeyEvent.KEYCODE_DPAD_UP || key==KeyEvent.KEYCODE_DPAD_DOWN){
                 int direction=key==KeyEvent.KEYCODE_DPAD_UP?View.FOCUS_UP:View.FOCUS_DOWN;
@@ -496,13 +546,15 @@ final class ControlCenterPanel extends FrameLayout {
         stopShortcutCapture();
         cancelMotion();
         if(card==null){rebuild();return;}
-        if(detail!=null)card.removeView(detail);
-        detail=null;detailKey=null;settingsChild=null;
-        card.setAlpha(1f);card.setTranslationX(0f);
-        controls.setAlpha(1f);controls.setTranslationX(0f);
-        controls.setDescendantFocusability(ViewGroup.FOCUS_AFTER_DESCENDANTS);
+        toMain();
+        // Whatever changed since the last look comes right after the first picture.
+        removeCallbacks(lookAgain);post(lookAgain);
+    }
+    private final Runnable lookAgain=this::lookAgain;
+    private void lookAgain(){
+        if(!isVisible())return;
         mainHeader.setCaption(host.deviceName());
-        updateTiles();
+        if(detailKey==null && !sliding)updateTiles();
     }
     private void rebuild(){
         cancelMotion();removeAllViews();groups.clear();actions.clear();tileParts.clear();detailKey=null;detail=null;settingsChild=null;

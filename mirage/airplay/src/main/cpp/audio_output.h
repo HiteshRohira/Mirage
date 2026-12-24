@@ -83,6 +83,9 @@ public:
     bool start() {
         std::lock_guard<std::mutex> lk(mLock);
         mClosing.store(false);
+        // already back after a device loss: its callback is reading the timeline now
+        if (mStream) return true;
+        mTimeline->flushAndReprime();
         return startLocked();
     }
 

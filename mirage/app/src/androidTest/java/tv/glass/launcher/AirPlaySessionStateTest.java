@@ -58,6 +58,7 @@ public class AirPlaySessionStateTest {
         service.onConnectionInit();
         service.onMirrorRunning(true);
         service.onVideoSize(1280, 720, 1280, 720);
+        service.onAudioFormat(8, 480, true);
         service.onMirrorRunning(false);
         assertEquals("audio", service.sessionKind());
         service.onConnectionDestroy();

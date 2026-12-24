@@ -1,0 +1,73 @@
+Subject: [PATCH] pair when a random number starts with zero
+
+About one PIN pairing in a hundred failed for no visible reason. Also frees what
+pairing left behind. After upstream 28ed70a9, 9c7af37f and 60e64300.
+
+--- a/lib/crypto.c
++++ b/lib/crypto.c
+@@ -619,8 +619,7 @@ void pk_to_base64(const unsigned char *pk, int pk_len, char *pk_base64, int len)
+     BIO_flush(bio);
+ 
+     BIO_get_mem_ptr(bio, &bufferPtr);
+-    BIO_set_close(bio, BIO_NOCLOSE);
+-    BIO_free_all(bio);
+     memcpy(pk_base64,(*bufferPtr).data, len64);
++    BIO_free_all(bio);
+ }
+   
+--- a/lib/pairing.c
++++ b/lib/pairing.c
+@@ -537,15 +537,19 @@ srp_new_user(pairing_session_t *session, pairing_t *pairing, const char *device_
+                                        (const unsigned char **) &srp_s, &len_s,
+                                        (const unsigned char **) &srp_v, &len_v,
+                                        NULL, NULL);
+-    if (!srp_s || !srp_v || len_s != SRP_SALT_SIZE || len_v != SRP_VERIFIER_SIZE) {
++    /* both come without their leading zeros */
++    int s_offset = SRP_SALT_SIZE - len_s;
++    int v_offset = SRP_VERIFIER_SIZE - len_v;
++    if (!srp_s || !srp_v || s_offset < 0 || v_offset < 0) {
+         free(srp_s); free(srp_v); free(session->srp); session->srp = NULL;
+         return -3;
+     }
+ 
+-    memcpy(session->srp->salt, srp_s, SRP_SALT_SIZE);
+-    memcpy(session->srp->verifier, srp_v, SRP_VERIFIER_SIZE);
++    /* the session was allocated zeroed */
++    memcpy(session->srp->salt + s_offset, srp_s, len_s);
++    memcpy(session->srp->verifier + v_offset, srp_v, len_v);
+ 
+-    *salt = (char *) session->srp->salt;
++    *salt = (char *) session->srp->salt + s_offset;
+     *len_salt = len_s;
+ 
+     srp_create_server_ephemeral_key(SRP_SHA, SRP_NG,
+--- a/lib/srp.c
++++ b/lib/srp.c
+@@ -703,8 +703,8 @@ void srp_create_server_ephemeral_key( SRP_HashAlgorithm alg, SRP_NGType ng_type,
+   if( !v || !B || !b || !tmp1 || !tmp2 || !ctx || !ng )
+     goto cleanup_and_exit;
+ 
+-  b = BN_bin2bn(bytes_b, len_b, NULL);
+-  
++  BN_bin2bn(bytes_b, len_b, b);
++
+   if (rfc5054_compat)
+     k = H_nn_rfc5054(alg, ng->N, ng->N, ng->g);
+   else
+@@ -732,6 +732,7 @@ void srp_create_server_ephemeral_key( SRP_HashAlgorithm alg, SRP_NGType ng_type,
+    BN_bn2bin( B, (unsigned char *) *bytes_B );  
+ 
+  cleanup_and_exit:
++   delete_ng( ng );
+    BN_free(v);
+    if (k) BN_free(k);
+    BN_free(B);
+@@ -811,7 +812,7 @@ struct SRPVerifier *  srp_verifier_new( SRP_HashAlgorithm alg, SRP_NGType ng_typ
+        BN_rand(b, 256, -1, 0);
+ #ifdef APPLE_VARIANT
+        } else {
+-           b = BN_bin2bn(bytes_b, len_b, NULL);
++           BN_bin2bn(bytes_b, len_b, b);
+        }
+ #endif
+ 

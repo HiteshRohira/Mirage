@@ -1,6 +1,7 @@
 package tv.glass.launcher;
 
 import android.app.Activity;
+import android.content.Context;
 import android.graphics.Bitmap;
 import android.graphics.drawable.Drawable;
 import android.os.Handler;
@@ -45,12 +46,23 @@ final class GlassBackdrop {
     /** Capture the launcher window now and blur it, then give it to the sheet
      *  showing at that point. Call while the sheet is still hidden (the copy
      *  is of the last drawn frame) so the capture shows only what is behind. */
-    static void captureFor(Activity activity, View sheet) {
+    static void captureFor(Context context, View sheet) {
+        if (NavigationMotion.INSTANT && latest != null && owner.get() == context) {
+            attach(sheet);
+            return;
+        }
         target = new WeakReference<>(sheet);
         // Drop any earlier capture this sheet still holds; the new one fades in.
         Drawable bg = sheet.getBackground();
         if (bg instanceof LiquidGlassDrawable) ((LiquidGlassDrawable) bg).setBackdrop(null, SCALE, sheet);
-        if (!(activity instanceof LauncherActivity)) return;
+        prepare(context);
+    }
+
+    /** Take a new capture of the launcher window. It is ready for the next
+     *  sheet, or handed to the one that is showing by then. */
+    static void prepare(Context context) {
+        if (!(context instanceof LauncherActivity)) return;
+        Activity activity = (Activity) context;
         Window window = activity.getWindow();
         View decor = window.getDecorView();
         if (decor.getWidth() == 0 || !decor.isAttachedToWindow()) return;
@@ -71,6 +83,7 @@ final class GlassBackdrop {
                     boolean ok;
                     try {
                         LegacyGridBlur.apply(bitmap, 3, 3);
+                        tone(bitmap);
                         ok = true;
                     } catch (Throwable t) {
                         ok = false;
@@ -90,6 +103,29 @@ final class GlassBackdrop {
         }
     }
 
+    /** A little more colour, and darker than the scene, so a bright tile behind
+     *  the glass stays muted; then the glass's own tint. Done here once: as a
+     *  filter and a second layer on the drawable it would cost the graphics
+     *  chip time in every frame of the sheet. */
+    private static void tone(Bitmap bitmap) {
+        int w = bitmap.getWidth(), h = bitmap.getHeight();
+        int[] pixels = new int[w * h];
+        bitmap.getPixels(pixels, 0, w, 0, 0, w, h);
+        for (int i = 0; i < pixels.length; i++) {
+            int c = pixels[i], r = c >> 16 & 0xFF, g = c >> 8 & 0xFF, b = c & 0xFF;
+            float grey = (.213f * r + .715f * g + .072f * b) * (1f - SATURATION);
+            pixels[i] = 0xFF000000 | channel(grey + r * SATURATION, LiquidGlassDrawable.PANEL_FILL >> 16) << 16
+                    | channel(grey + g * SATURATION, LiquidGlassDrawable.PANEL_FILL >> 8) << 8
+                    | channel(grey + b * SATURATION, LiquidGlassDrawable.PANEL_FILL);
+        }
+        bitmap.setPixels(pixels, 0, w, 0, 0, w, h);
+    }
+    private static final float SATURATION = 1.15f, BRIGHTNESS = .78f;
+    private static int channel(float v, int tint) {
+        float t = LiquidGlassDrawable.PANEL_ALPHA_ON_BACKDROP / 255f;
+        return Math.round(Math.max(0, Math.min(255, v * BRIGHTNESS)) * (1f - t) + (tint & 0xFF) * t);
+    }
+
     /** Point a sheet at the current capture, if it belongs to the sheet's
      *  window. Also makes this sheet the one a pending capture goes to. */
     static void attach(View sheet) {
@@ -101,6 +137,9 @@ final class GlassBackdrop {
                 && sheet.getContext() == source;
         ((LiquidGlassDrawable) bg).setBackdrop(usable ? latest : null, SCALE, sheet);
     }
+
+    /** The wallpaper changed: the next sheet takes its own capture. */
+    static void expire() { latest = null; }
 
     /** Forget the capture (the launcher paused, so what is behind may change).
      *  Drawables still holding it keep a valid bitmap; it is never recycled

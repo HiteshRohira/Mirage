@@ -414,7 +414,9 @@ public final class AirPlayMonitorService extends Service {
         // Only the timestamp changed and the file is recent: skip the
         // write and its fsync (this ran on every check, on the main thread).
         long now = SystemClock.elapsedRealtime();
-        boolean changed = !record.equals(publishedRecord);
+        // After a long standby the launcher took the old record for a receiver
+        // that is still starting; tell it even though nothing else changed.
+        boolean changed = !record.equals(publishedRecord) || writtenAt != 0 && now - writtenAt >= STALE_MS;
         if (!changed && writtenAt != 0 && now - writtenAt < REWRITE_MS) return;
         writtenAt = now;
         publishedRecord = record;

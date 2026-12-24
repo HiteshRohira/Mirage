@@ -1,7 +1,6 @@
 package tv.glass.launcher;
 
 import android.annotation.SuppressLint;
-import android.app.Activity;
 import android.bluetooth.BluetoothA2dp;
 import android.bluetooth.BluetoothAdapter;
 import android.bluetooth.BluetoothClass;
@@ -113,7 +112,7 @@ final class BluetoothPanel {
         boolean selectable() { return type == ROW_ACTION; }
     }
 
-    private final Activity activity;
+    private final Context activity;
     private final Host host;
 
     private FrameLayout overlay;
@@ -152,7 +151,7 @@ final class BluetoothPanel {
     private BluetoothDevice detail;
     private BroadcastReceiver receiver;
 
-    BluetoothPanel(Activity activity, Host host, float density) {
+    BluetoothPanel(Context activity, Host host, float density) {
         this.activity = activity;
         this.host = host;
     }
@@ -213,7 +212,7 @@ final class BluetoothPanel {
         stopDiscovery();
         // Profile binding is activity-scoped. Rebinding three system services
         // on every open blocks the first animation frame on slower TVs.
-        if (c != null && !host.returnsToControlCenter()) {
+        if (!NavigationMotion.INSTANT && c != null && !host.returnsToControlCenter()) {
             c.animate().cancel();
             c.animate().alpha(0f).translationX(NativeTheme.px(activity, 36))
                     .setDuration(140).setInterpolator(host.menuOut()).withLayer()

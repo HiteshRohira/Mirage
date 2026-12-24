@@ -3,6 +3,7 @@ package tv.glass.launcher;
 import static androidx.test.platform.app.InstrumentationRegistry.getInstrumentation;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertSame;
 import static org.junit.Assert.assertTrue;
@@ -158,7 +159,7 @@ public class EdgeGlassMenuTest {
             });
             scenario.onActivity(a -> {
                 press(a, KeyEvent.KEYCODE_BACK);
-                assertEquals(View.GONE, overlay.getVisibility());
+                assertFalse(((ControlCenterPanel) overlay).isVisible());
                 assertSame("closing restores the toolbar anchor",
                         field(a, "mapperBtnView"), a.getCurrentFocus());
             });
@@ -219,6 +220,7 @@ public class EdgeGlassMenuTest {
         return awaitValue(scenario, "visible " + fieldName, activity -> {
             View view = (View) field(activity, fieldName);
             return view != null && view.getVisibility() == View.VISIBLE && view.isShown()
+                    && (!(view instanceof ControlCenterPanel) || ((ControlCenterPanel) view).isVisible())
                     && view.getWidth() > 0 && view.getHeight() > 0 ? view : null;
         });
     }

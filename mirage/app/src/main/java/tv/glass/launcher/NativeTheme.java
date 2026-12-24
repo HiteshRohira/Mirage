@@ -4,7 +4,6 @@ import android.content.Context;
 import android.graphics.Canvas;
 import android.graphics.Paint;
 import android.graphics.Typeface;
-import android.graphics.drawable.GradientDrawable;
 import android.view.Gravity;
 import android.view.View;
 import android.view.animation.DecelerateInterpolator;
@@ -27,17 +26,47 @@ final class NativeTheme {
     static synchronized void init(Context context) {
         if (regular != null) return;
         try {
+            if (android.os.Build.VERSION.SDK_INT >= 29) { buildFonts(context); return; }
             light = new Typeface.Builder(context.getAssets(), "fonts/outfit.ttf")
                     .setFontVariationSettings("'wght' 300").setWeight(300).build();
             regular = new Typeface.Builder(context.getAssets(), "fonts/outfit.ttf")
                     .setFontVariationSettings("'wght' 400").setWeight(400).build();
             medium = new Typeface.Builder(context.getAssets(), "fonts/outfit.ttf")
                     .setFontVariationSettings("'wght' 500").setWeight(500).build();
-        } catch (RuntimeException ignored) {
+        } catch (RuntimeException | java.io.IOException ignored) {
             light = Typeface.create("sans-serif-light", Typeface.NORMAL);
             regular = Typeface.create("sans-serif", Typeface.NORMAL);
             medium = Typeface.create("sans-serif-medium", Typeface.NORMAL);
         }
+    }
+    /** One family with the three weights: each separate typeface would read the
+     *  file and go through all of the system's fonts again. */
+    @android.annotation.TargetApi(29)
+    private static void buildFonts(Context context) throws java.io.IOException {
+        java.nio.ByteBuffer file;
+        try (java.io.InputStream in = context.getAssets().open("fonts/outfit.ttf")) {
+            byte[] chunk = new byte[16384];
+            file = java.nio.ByteBuffer.allocateDirect(in.available());   // an asset: all of it
+            for (int n; file.hasRemaining() && (n = in.read(chunk, 0, Math.min(chunk.length, file.remaining()))) > 0; )
+                file.put(chunk, 0, n);
+            file.flip();
+        }
+        android.graphics.fonts.FontFamily.Builder family = null;
+        for (int weight = 300; weight <= 500; weight += 100) {
+            android.graphics.fonts.Font font = new android.graphics.fonts.Font.Builder(file)
+                    .setFontVariationSettings("'wght' " + weight).setWeight(weight).build();
+            if (family == null) family = new android.graphics.fonts.FontFamily.Builder(font);
+            else family.addFont(font);
+        }
+        light = new Typeface.CustomFallbackBuilder(family.build())
+                .setStyle(new android.graphics.fonts.FontStyle(300,
+                        android.graphics.fonts.FontStyle.FONT_SLANT_UPRIGHT)).build();
+        medium = Typeface.create(light, 500, false);
+        regular = Typeface.create(light, 400, false);
+    }
+    /** Has the fonts ready by the time the first text asks for them. */
+    static void initSoon(Context context) {
+        if (regular == null) new Thread(() -> init(context), "fonts").start();
     }
     static Typeface light() { return light != null ? light : Typeface.DEFAULT; }
     static Typeface regular() { return regular != null ? regular : Typeface.DEFAULT; }
@@ -108,6 +137,7 @@ final class NativeTheme {
     }
     static void sheetIn(View card) {
         card.animate().cancel();
+        if (NavigationMotion.INSTANT) { card.setAlpha(1f); card.setTranslationX(0f); return; }
         card.setAlpha(0f); card.setTranslationX(px(card.getContext(), 36));
         card.animate().alpha(1f).translationX(0f).setDuration(200).setInterpolator(new DecelerateInterpolator(1.6f)).withLayer().start();
     }

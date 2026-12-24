@@ -1,6 +1,5 @@
 package tv.glass.launcher;
 
-import android.app.Activity;
 import android.content.Context;
 import android.content.Intent;
 import android.media.tv.TvContract;
@@ -115,7 +114,7 @@ final class TvInputs {
      * @param anim optional launch-animation bundle (scale-up from the tile);
      *             may be {@code null}.
      */
-    static boolean launch(Activity host, String inputId, Bundle anim) {
+    static boolean launch(Context host, String inputId, Bundle anim) {
         if (host == null || inputId == null || inputId.isEmpty()) return false;
         try {
             Uri uri = TvContract.buildChannelUriForPassthroughInput(inputId);

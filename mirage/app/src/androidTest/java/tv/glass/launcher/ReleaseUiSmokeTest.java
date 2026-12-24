@@ -69,7 +69,7 @@ public class ReleaseUiSmokeTest {
     }
 
     private static View described(View view, boolean fullWidth) {
-        if (!view.isShown()) return null;
+        if (!view.isShown() || view instanceof ControlCenterPanel && !((ControlCenterPanel) view).isVisible()) return null;
         CharSequence description = view.getContentDescription();
         if ("Control Center".contentEquals(description == null ? "" : description)
                 && (view.getWidth() >= view.getRootView().getWidth() * .8f) == fullWidth) return view;

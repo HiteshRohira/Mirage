@@ -88,7 +88,6 @@ struct AudioEngine {
         std::lock_guard<std::mutex> lk(mRebuildLock);
         mRunning = true;
         if (mOutput && (!mOutputActive || !mOutput->hasStream())) {
-            mTimeline->flushAndReprime();
             mOutputActive = mOutput->start();
         }
         return mOutputActive;

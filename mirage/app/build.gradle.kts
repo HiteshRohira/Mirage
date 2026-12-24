@@ -10,8 +10,8 @@ android {
         applicationId = "tv.mirage.launcher"
         minSdk        = 26
         targetSdk     = 36
-        versionCode = 43
-        versionName   = "1.3.0"
+        versionCode = 45
+        versionName   = "1.3.2"
         resourceConfigurations += listOf("en")
 
         // Instrumentation test runner. Required so :app:connectedDebugAndroidTest
