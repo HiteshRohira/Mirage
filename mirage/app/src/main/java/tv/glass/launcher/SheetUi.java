@@ -198,6 +198,13 @@ final class SheetUi {
         return v;
     }
 
+    /** Marks the chosen row of a list. */
+    static ImageView check(Context c) {
+        ImageView v = chevron(c);
+        v.setImageResource(R.drawable.ic_feather_check);
+        return v;
+    }
+
     static View toggle(Context c, boolean on) {
         View v = NativeTheme.toggle(c, on);
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(NativeTheme.px(c, 46), NativeTheme.px(c, 26));

@@ -72,6 +72,12 @@ final class ControlCenterOverlay {
         return true;
     }
     static void closeShowing() { toggleShowing(); }
+    /** The hidden window holds the first picture of the entrance, which is
+     *  another one now. An open one gets it when it closes. */
+    static void motionChanged() {
+        ControlCenterOverlay o = current;
+        if (o != null && !o.showing) o.rearmNow();
+    }
 
     static void create(AccessibilityService service) {
         destroy();
@@ -175,7 +181,7 @@ final class ControlCenterOverlay {
         hidden(false);
         changed = true;
         windows.updateViewLayout(root, layout);
-        sheet.resume();
+        sheet.enter();
     }
     private void close() {
         if (!showing) return;

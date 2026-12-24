@@ -81,11 +81,14 @@ final class NativeTheme {
         return Math.round(px(c, value) * scale);
     }
     /** Lets screen readers treat a glass row with a drawn toggle as a switch. */
-    static void switchSemantics(View row, boolean checked) {
+    static void switchSemantics(View row, boolean checked) { checkable(row, "android.widget.Switch", checked); }
+    /** The same for a row that is one of several choices. */
+    static void choiceSemantics(View row, boolean checked) { checkable(row, "android.widget.RadioButton", checked); }
+    private static void checkable(View row, String kind, boolean checked) {
         row.setAccessibilityDelegate(new View.AccessibilityDelegate() {
             @Override public void onInitializeAccessibilityNodeInfo(View host, android.view.accessibility.AccessibilityNodeInfo info) {
                 super.onInitializeAccessibilityNodeInfo(host, info);
-                info.setClassName("android.widget.Switch");
+                info.setClassName(kind);
                 info.setCheckable(true);
                 info.setChecked(checked);
             }
@@ -137,9 +140,9 @@ final class NativeTheme {
     }
     static void sheetIn(View card) {
         card.animate().cancel();
-        if (NavigationMotion.INSTANT) { card.setAlpha(1f); card.setTranslationX(0f); return; }
+        if (NavigationMotion.instant()) { card.setAlpha(1f); card.setTranslationX(0f); return; }
         card.setAlpha(0f); card.setTranslationX(px(card.getContext(), 36));
-        card.animate().alpha(1f).translationX(0f).setDuration(200).setInterpolator(new DecelerateInterpolator(1.6f)).withLayer().start();
+        card.animate().alpha(1f).translationX(0f).setDuration(NavigationMotion.ms(200)).setInterpolator(new DecelerateInterpolator(1.6f)).withLayer().start();
     }
     static Toggle toggle(Context c, boolean on) { return new Toggle(c, on); }
 

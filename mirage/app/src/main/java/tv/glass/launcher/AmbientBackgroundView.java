@@ -94,9 +94,9 @@ final class AmbientBackgroundView extends View {
         }
         target = color;
         Shader next = light(color);
-        if (NavigationMotion.INSTANT || next == null || !isShown()) { settle(next); return; }
+        if (NavigationMotion.instant() || next == null || !isShown()) { settle(next); return; }
         incoming.setShader(next);
-        fade = ValueAnimator.ofFloat(0f, 1f).setDuration(220);
+        fade = ValueAnimator.ofFloat(0f, 1f).setDuration(NavigationMotion.ms(220));
         fade.addUpdateListener(a -> {
             mix = a.getAnimatedFraction();
             if (mix >= 1f) settle(incoming.getShader());

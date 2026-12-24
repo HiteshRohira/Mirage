@@ -212,10 +212,10 @@ final class BluetoothPanel {
         stopDiscovery();
         // Profile binding is activity-scoped. Rebinding three system services
         // on every open blocks the first animation frame on slower TVs.
-        if (!NavigationMotion.INSTANT && c != null && !host.returnsToControlCenter()) {
+        if (!NavigationMotion.instant() && c != null && !host.returnsToControlCenter()) {
             c.animate().cancel();
             c.animate().alpha(0f).translationX(NativeTheme.px(activity, 36))
-                    .setDuration(140).setInterpolator(host.menuOut()).withLayer()
+                    .setDuration(NavigationMotion.ms(140)).setInterpolator(host.menuOut()).withLayer()
                     .withEndAction(() -> {
                         if (ov != overlay) return;
                         ov.setVisibility(View.GONE);

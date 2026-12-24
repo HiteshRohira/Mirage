@@ -223,8 +223,9 @@ public class LauncherActivity extends Activity {
     // Bumped 130 -> 150 ms so the bounce has enough frames to be perceived
     // (at 130 ms the spring barely registered on 60 Hz panels). Still well
     // under the 200 ms threshold where animations start to feel sluggish.
-    private static final int    FOCUS_DUR_MS   = NavigationMotion.ms(150);
-    private static final int    UNFOCUS_DUR_MS = NavigationMotion.ms(100);
+    // These four are full lengths: NavigationMotion.ms() applies the viewer's choice.
+    private static final int    FOCUS_DUR_MS   = 150;
+    private static final int    UNFOCUS_DUR_MS = 100;
     // Compositor-level alpha for every non-selected card while the context
     // menu is open. Applying the property to all attached cards in one UI
     // transaction keeps the dim transition on one frame at every grid density.
@@ -232,10 +233,10 @@ public class LauncherActivity extends Activity {
     // The drawer now travels between the focused home row and its resting
     // grid position, rather than fading across a fixed six-percent nudge.
     // Keep the duration short enough for remote input to feel immediate.
-    private static final int    DRAWER_ANIM_MS = NavigationMotion.SURFACE_DURATION_MS;
+    private static final int    DRAWER_ANIM_MS = 220;
     // Grid cards stay anchored in their layout slots. Only scale and shadow
     // ease to the focused state; held D-pad repeats still snap immediately.
-    private static final int    GRID_FOCUS_DUR_MS = NavigationMotion.GRID_FOCUS_DURATION_MS;
+    private static final int    GRID_FOCUS_DUR_MS = 120;
     // PixelCopy is optional polish. If a legacy compositor never reaches the
     // requested frame or callback, open the drawer without blur rather than
     // leaving the home shelf hidden and navigation blocked indefinitely.
@@ -537,7 +538,7 @@ public class LauncherActivity extends Activity {
      *  is drawn as dark as the scrim would make it and nothing is drawn where
      *  the sheet hides it, so the sheet is on the panel one refresh sooner. */
     private void coverHome(boolean covered) {
-        boolean cheap = NavigationMotion.INSTANT && ambientBackgroundEnabled && !systemWallpaper
+        boolean cheap = NavigationMotion.instant() && ambientBackgroundEnabled && !systemWallpaper
                 && root != null && root.getWidth() > 0 && root.getLayoutDirection() == View.LAYOUT_DIRECTION_LTR
                 && shelf != null && ambientBackground != null;
         float through = covered && cheap ? 1f - AmbientBackgroundView.SCRIM / 255f : 1f;
@@ -573,8 +574,8 @@ public class LauncherActivity extends Activity {
     }
     private static void fadeTo(View v, float alpha) {
         if (v == null) return;
-        if (NavigationMotion.INSTANT) { v.animate().cancel(); v.setAlpha(alpha); }
-        else v.animate().alpha(alpha).setDuration(150).start();
+        if (NavigationMotion.instant()) { v.animate().cancel(); v.setAlpha(alpha); }
+        else v.animate().alpha(alpha).setDuration(NavigationMotion.ms(150)).start();
     }
 
     /** True while Control Center and the Bluetooth sheet hand over to each
@@ -1968,7 +1969,11 @@ public class LauncherActivity extends Activity {
         // the cells, then animate to opaque over the same window as the
         // drawer's downward fade.
         beginHomeFadeIn();
-        if (s2.keepsApps(visibleSnapshot.subList(0, hc))) s2.snapNextFocus = false;
+        if (s2.keepsApps(visibleSnapshot.subList(0, hc))) {
+            s2.snapNextFocus = false;
+            // The row is selected while it fades in, not once the grid is gone.
+            if (d.closing) s2.requestFocusOnIndex(homeIdx, true);
+        }
         else pushHomeRow(s2, visibleSnapshot, hc);
     }
 
@@ -2010,10 +2015,10 @@ public class LauncherActivity extends Activity {
     private void fadeViewIn(View v, float to) {
         if (v == null) return;
         v.animate().cancel();
-        if (NavigationMotion.INSTANT) { v.setAlpha(to); return; }
+        if (NavigationMotion.instant()) { v.setAlpha(to); return; }
         v.setAlpha(0f);
         v.animate()
-                .alpha(to).setDuration(DRAWER_ANIM_MS).setInterpolator(SCROLL_EASE)
+                .alpha(to).setDuration(NavigationMotion.ms(DRAWER_ANIM_MS)).setInterpolator(SCROLL_EASE)
                 .start();
     }
 
@@ -2080,7 +2085,7 @@ public class LauncherActivity extends Activity {
                 layer.setAlpha(0f);
                 layer.setVisibility(View.VISIBLE);
                 layer.animate().alpha(1f)
-                        .setDuration(DRAWER_ANIM_MS).setInterpolator(SCROLL_EASE)
+                        .setDuration(NavigationMotion.ms(DRAWER_ANIM_MS)).setInterpolator(SCROLL_EASE)
                         .withEndAction(() -> {
                             if (generation != drawerBlurTransitionGeneration
                                     || destroyed) return;
@@ -2105,7 +2110,7 @@ public class LauncherActivity extends Activity {
                 // blurred copy. No blur radius is recalculated per frame.
                 setWallpaperRenderBlur(false);
                 layer.animate().alpha(0f)
-                        .setDuration(DRAWER_ANIM_MS).setInterpolator(SCROLL_EASE)
+                        .setDuration(NavigationMotion.ms(DRAWER_ANIM_MS)).setInterpolator(SCROLL_EASE)
                         .withEndAction(() -> {
                             if (generation != drawerBlurTransitionGeneration
                                     || destroyed) return;
@@ -2123,7 +2128,7 @@ public class LauncherActivity extends Activity {
             if (animate) {
                 layer.setAlpha(0f);
                 layer.animate().alpha(1f)
-                        .setDuration(DRAWER_ANIM_MS).setInterpolator(SCROLL_EASE)
+                        .setDuration(NavigationMotion.ms(DRAWER_ANIM_MS)).setInterpolator(SCROLL_EASE)
                         .start();
             } else {
                 layer.setAlpha(1f);
@@ -2136,7 +2141,7 @@ public class LauncherActivity extends Activity {
                 return;
             }
             layer.animate().alpha(0f)
-                    .setDuration(DRAWER_ANIM_MS).setInterpolator(SCROLL_EASE)
+                    .setDuration(NavigationMotion.ms(DRAWER_ANIM_MS)).setInterpolator(SCROLL_EASE)
                     .withEndAction(() -> {
                         if (generation != drawerBlurTransitionGeneration
                                 || destroyed) return;
@@ -2395,6 +2400,7 @@ public class LauncherActivity extends Activity {
         DisplayMetrics dm = getResources().getDisplayMetrics();
         density = dm.density; screenW = dm.widthPixels; screenH = dm.heightPixels;
         prefs = getSharedPreferences(PREFS, MODE_PRIVATE);
+        NavigationMotion.load(this);
         NativeTheme.init(this);
         // Apply the approved appearance once; preserve previous values privately
         // for rollback. The app order and home-row size are the user's alone.
@@ -5149,7 +5155,7 @@ public class LauncherActivity extends Activity {
             // they jumped to the other end. Held-key (snap) skips it — fast
             // nav wants a calm visual. Bounce is run manually because the
             // bigJump path suppressed the focus-listener animator.
-            if (wrapped && !NavigationMotion.INSTANT) {
+            if (wrapped && !NavigationMotion.instant()) {
                 CellView cvBounce = attached.get(idx);
                 if (cvBounce != null && cvBounce.isFocused()) {
                     cvBounce.animate().cancel();
@@ -5164,7 +5170,7 @@ public class LauncherActivity extends Activity {
                     LauncherActivity.this.positionRing(cvBounce);
                     cvBounce.animate()
                             .scaleX(FOCUS_SCALE).scaleY(FOCUS_SCALE)
-                            .setDuration(FOCUS_DUR_MS)
+                            .setDuration(NavigationMotion.ms(FOCUS_DUR_MS))
                             .setInterpolator(FOCUS_IN_BOUNCE)
                             .setUpdateListener(cvBounce.focusUpdateListener)
                             .start();
@@ -5338,14 +5344,14 @@ public class LauncherActivity extends Activity {
             // landed several cells past the edge.
             scroller.abortAnimation();
             if (dx == 0) return;
-            if (NavigationMotion.INSTANT) { doScrollTo(target); return; }
+            if (NavigationMotion.instant()) { doScrollTo(target); return; }
             // Duration scales gently with distance — short hops feel snappy
             // (90 ms) while long jumps still complete in under ~190 ms so
             // they never feel sluggish. Held D-pad bypasses this path
             // entirely (snap mode) for true fast scroll.
             int dist = Math.abs(dx);
             int dur  = Math.max(90, Math.min(190, 90 + dist / 8));
-            scroller.startScroll(scrollX, 0, dx, 0, dur);
+            scroller.startScroll(scrollX, 0, dx, 0, NavigationMotion.ms(dur));
             postInvalidateOnAnimation();
         }
 
@@ -5554,7 +5560,7 @@ public class LauncherActivity extends Activity {
                     if (rebuildingApps) return;
                     if (!reorderMode) {
                         animate().cancel();
-                        if (fastNav || NavigationMotion.INSTANT) {
+                        if (fastNav || NavigationMotion.instant()) {
                             // Held D-pad nav — snap scale, skip animator entirely.
                             // Without this, every key-repeat press fires a focus
                             // animation that's cancelled ~50 ms later by the next
@@ -5578,7 +5584,7 @@ public class LauncherActivity extends Activity {
                             // pre-allocated, avoids per-focus lambda churn.
                             animate().scaleX(FOCUS_SCALE).scaleY(FOCUS_SCALE)
                                      .translationY(-NativeTheme.px(LauncherActivity.this, 8)).translationZ(focusShadowZ)
-                                     .setDuration(FOCUS_DUR_MS)
+                                     .setDuration(NavigationMotion.ms(FOCUS_DUR_MS))
                                      .setInterpolator(FOCUS_IN_BOUNCE)
                                      .setUpdateListener(focusUpdateListener)
                                      .start();
@@ -5590,7 +5596,7 @@ public class LauncherActivity extends Activity {
                             // !isFocused, but the dispatch cost is real).
                             animate().scaleX(1f).scaleY(1f)
                                      .translationY(0f).translationZ(0f)
-                                     .setDuration(UNFOCUS_DUR_MS)
+                                     .setDuration(NavigationMotion.ms(UNFOCUS_DUR_MS))
                                      .setInterpolator(FOCUS_EASE)
                                      .setUpdateListener(null)
                                      .start();
@@ -6404,9 +6410,9 @@ public class LauncherActivity extends Activity {
             int dy = target - scrollY;
             scroller.abortAnimation();
             if (dy == 0) return;
-            if (NavigationMotion.INSTANT) { doScrollTo(target); return; }
+            if (NavigationMotion.instant()) { doScrollTo(target); return; }
             int dur = Math.max(120, Math.min(260, 120 + Math.abs(dy) / 8));
-            scroller.startScroll(0, scrollY, 0, dy, dur);
+            scroller.startScroll(0, scrollY, 0, dy, NavigationMotion.ms(dur));
             postInvalidateOnAnimation();
         }
 
@@ -6518,7 +6524,7 @@ public class LauncherActivity extends Activity {
             animate().setUpdateListener(null);
             setLayerType(LAYER_TYPE_NONE, null);
             setTranslationY(0f);
-            if (NavigationMotion.INSTANT) {
+            if (NavigationMotion.instant()) {
                 // Lay the grid out here instead of waiting for a frame, so the
                 // first one drawn is already complete and focused.
                 setAlpha(1f);
@@ -6529,39 +6535,34 @@ public class LauncherActivity extends Activity {
                 if (onOpened != null) onOpened.run();
                 return;
             }
+            // Laid out here too, so the movement starts with the next frame.
             setAlpha(0f);
             setVisibility(VISIBLE);
-
-            final int fi = focusIdx;
-            // Wait for the now-visible MATCH_PARENT drawer to lay out. Starting
-            // at alpha zero prevents a one-frame flash at its resting position.
-            post(() -> {
-                if (destroyed || closing || getVisibility() != VISIBLE) return;
-                fillVisible();
-                DrawerCell target = attached.get(fi);
-                int h = getHeight() > 0 ? getHeight() : screenH;
-                float targetCenterY = LauncherActivity.this.cellIconCenterYInRoot(target);
-                float startOffset = Float.isFinite(sourceCenterY)
-                        && Float.isFinite(targetCenterY)
-                        ? NavigationMotion.surfaceOffsetY(sourceCenterY, targetCenterY, h)
-                        : h * 0.06f;
-                setTranslationY(startOffset);
-                requestFocusOnIndex(fi, true);
-                animate().alpha(1f).translationY(0f)
-                        .setDuration(DRAWER_ANIM_MS).setInterpolator(SCROLL_EASE)
-                        // Cache the grid while the complete surface moves.
-                        .withLayer()
-                        // Keep the optional ring attached while its parent
-                        // travels from the home row to the grid.
-                        .setUpdateListener(a -> {
-                            DrawerCell fc = attached.get(focusedIndex);
-                            if (fc != null && fc.isFocused()) {
-                                LauncherActivity.this.positionRing(fc);
-                            }
-                        })
-                        .start();
-                if (onOpened != null) onOpened.run();
-            });
+            layOutNow();
+            fillVisible();
+            DrawerCell target = attached.get(focusIdx);
+            int h = getHeight() > 0 ? getHeight() : screenH;
+            float targetCenterY = LauncherActivity.this.cellIconCenterYInRoot(target);
+            float startOffset = Float.isFinite(sourceCenterY)
+                    && Float.isFinite(targetCenterY)
+                    ? NavigationMotion.surfaceOffsetY(sourceCenterY, targetCenterY, h)
+                    : h * 0.06f;
+            setTranslationY(startOffset);
+            requestFocusOnIndex(focusIdx, true);
+            animate().alpha(1f).translationY(0f)
+                    .setDuration(NavigationMotion.ms(DRAWER_ANIM_MS)).setInterpolator(SCROLL_EASE)
+                    // Cache the grid while the complete surface moves.
+                    .withLayer()
+                    // Keep the optional ring attached while its parent
+                    // travels from the home row to the grid.
+                    .setUpdateListener(a -> {
+                        DrawerCell fc = attached.get(focusedIndex);
+                        if (fc != null && fc.isFocused()) {
+                            LauncherActivity.this.positionRing(fc);
+                        }
+                    })
+                    .start();
+            if (onOpened != null) onOpened.run();
         }
 
         void close(float targetCenterY, Runnable after) {
@@ -6571,7 +6572,7 @@ public class LauncherActivity extends Activity {
             // the home row and its own selector fade back in underneath.
             RingView rv0 = ringView;
             if (rv0 != null) rv0.setVisibility(View.INVISIBLE);
-            if (NavigationMotion.INSTANT) {
+            if (NavigationMotion.instant()) {
                 setVisibility(GONE);
                 setTranslationY(0f);
                 setAlpha(1f);
@@ -6588,7 +6589,7 @@ public class LauncherActivity extends Activity {
                             targetCenterY, currentCenterY, h)
                     : getTranslationY() + h * 0.06f;
             animate().alpha(0f).translationY(endOffset)
-                    .setDuration(DRAWER_ANIM_MS).setInterpolator(SCROLL_EASE)
+                    .setDuration(NavigationMotion.ms(DRAWER_ANIM_MS)).setInterpolator(SCROLL_EASE)
                     // Clear the open-time ring tracker. ViewPropertyAnimator
                     // retains update listeners across cancel()+start().
                     .setUpdateListener(null)
@@ -6892,7 +6893,7 @@ public class LauncherActivity extends Activity {
                     if (rebuildingApps) return;
                     if (!reorderMode || moveActive) {
                         animate().cancel();
-                        if (fastNav || NavigationMotion.INSTANT) {
+                        if (fastNav || NavigationMotion.instant()) {
                             setScaleX(f ? FOCUS_SCALE : 1f);
                             setScaleY(f ? FOCUS_SCALE : 1f);
                             setTranslationX(0f);
@@ -6905,13 +6906,13 @@ public class LauncherActivity extends Activity {
                         } else if (f) {
                             animate().scaleX(FOCUS_SCALE).scaleY(FOCUS_SCALE)
                                      .translationY(-NativeTheme.px(LauncherActivity.this, 8)).translationZ(focusShadowZ)
-                                     .setDuration(GRID_FOCUS_DUR_MS)
+                                     .setDuration(NavigationMotion.ms(GRID_FOCUS_DUR_MS))
                                      .setInterpolator(FOCUS_EASE)
                                      .setUpdateListener(focusUpdateListener).start();
                         } else {
                             animate().scaleX(1f).scaleY(1f)
                                      .translationY(0f).translationZ(0f)
-                                     .setDuration(UNFOCUS_DUR_MS).setInterpolator(FOCUS_EASE)
+                                     .setDuration(NavigationMotion.ms(UNFOCUS_DUR_MS)).setInterpolator(FOCUS_EASE)
                                      .setUpdateListener(null).start();
                         }
                     }
@@ -11223,7 +11224,7 @@ public class LauncherActivity extends Activity {
         AppDrawer d = drawer;
         if (d != null && d.getVisibility() == View.VISIBLE) {
             if (d.closing) {
-                uiHandler.postDelayed(() -> beginIdleHide(generation), DRAWER_ANIM_MS);
+                uiHandler.postDelayed(() -> beginIdleHide(generation), NavigationMotion.ms(DRAWER_ANIM_MS));
                 return;
             }
             closeDrawer(() -> {

@@ -66,6 +66,7 @@ final class ControlCenterPanel extends FrameLayout {
     private String lastAnnounced;
     ControlCenterPanel(Context c,Host host) {
         super(c);this.host=host;systemPages=new SystemControlPages(c);
+        NavigationMotion.load(c);
         systemPages.onStatus(status->{if("network".equals(detailKey))detailHeader.setCaption(status);});
         setLayoutParams(new FrameLayout.LayoutParams(-1,-1));
         setClickable(true);put(false);
@@ -131,17 +132,33 @@ final class ControlCenterPanel extends FrameLayout {
         if(in!=null && in.getChildAt(in.getChildCount()-1)!=this)bringToFront();
         host.shown(true);
         setAlpha(1f);
-        if(animate && !NavigationMotion.INSTANT){
-            NativeTheme.sheetIn(card);
-            // Fade the drawable without compositing the entire full-screen group.
-            getBackground().setAlpha(0);
-            scrimMotion=android.animation.ValueAnimator.ofInt(0,255);
-            scrimMotion.setDuration(160);
-            scrimMotion.addUpdateListener(a->getBackground().setAlpha((Integer)a.getAnimatedValue()));
-            scrimMotion.start();
-        } else getBackground().setAlpha(255);
+        getBackground().setAlpha(255);
+        if(animate && !NavigationMotion.instant())slideIn();
         restoreFocus();
         if("airplay".equals(key))post(this::openAirPlay);
+    }
+    private void slideIn(){
+        NativeTheme.sheetIn(card);
+        // Fade the drawable without compositing the entire full-screen group.
+        getBackground().setAlpha(0);
+        scrimMotion=android.animation.ValueAnimator.ofInt(0,255);
+        scrimMotion.setDuration(NavigationMotion.ms(160));
+        scrimMotion.addUpdateListener(a->getBackground().setAlpha((Integer)a.getAnimatedValue()));
+        scrimMotion.start();
+    }
+    /** Open in a window nobody sees yet, as the first picture of the entrance:
+     *  what the window holds then is what appears when it is shown. */
+    void arm(){
+        show(null,"network",false);
+        waiting=!NavigationMotion.instant();
+        if(waiting){card.setAlpha(0f);getBackground().setAlpha(0);}
+    }
+    private boolean waiting;
+    /** The window is being shown: come in from where {@link #arm} left off. */
+    void enter(){
+        if(!waiting)return;
+        waiting=false;
+        slideIn();
     }
     void hide(){ hide(true); }
     void hide(boolean restoreReturnFocus){
@@ -215,11 +232,55 @@ final class ControlCenterPanel extends FrameLayout {
         SheetUi.add(page, row("appearance", context.getString(R.string.settings_title_main),
                 context.getString(R.string.panel_appearance_subtitle),
                 R.drawable.ic_feather_sliders, this::openAppearance, true));
+        SheetUi.add(page, row("motion", context.getString(R.string.panel_motion_title),
+                context.getString(motionName(NavigationMotion.level())),
+                R.drawable.ic_feather_wind, this::openMotion, true));
         SheetUi.add(page, row("shortcut", context.getString(R.string.panel_shortcut_title),
                 context.getString(R.string.panel_shortcut_subtitle),
                 R.drawable.ic_feather_remote, this::openShortcut, true));
         openDetail(LAUNCHER_SETTINGS, context.getString(R.string.panel_launcher_settings), page);
         if (selected != null) page.findViewWithTag(selected).requestFocus();
+    }
+    private static int motionName(NavigationMotion.Level level) {
+        switch (level) {
+            case QUICK: return R.string.panel_motion_quick;
+            case INSTANT: return R.string.panel_motion_instant;
+            default: return R.string.panel_motion_smooth;
+        }
+    }
+    private static int motionDescription(NavigationMotion.Level level) {
+        switch (level) {
+            case QUICK: return R.string.panel_motion_quick_description;
+            case INSTANT: return R.string.panel_motion_instant_description;
+            default: return R.string.panel_motion_smooth_description;
+        }
+    }
+    private void openMotion() {
+        if (sliding || !LAUNCHER_SETTINGS.equals(detailKey)) return;
+        Context context = getContext();
+        LinearLayout page = new LinearLayout(context);
+        page.setOrientation(LinearLayout.VERTICAL);
+        for (NavigationMotion.Level level : NavigationMotion.Level.values()) {
+            SheetUi.add(page, SheetUi.row(context, "motion-" + level.key, 0,
+                    context.getString(motionName(level)), context.getString(motionDescription(level)),
+                    SheetUi.check(context), () -> {
+                        NavigationMotion.save(context, level);
+                        ControlCenterOverlay.motionChanged();
+                        showMotionChoice(page);
+                    }));
+        }
+        showMotionChoice(page);
+        openDetail("motion", context.getString(R.string.panel_motion_title), page);
+        page.findViewWithTag("motion-" + NavigationMotion.level().key).requestFocus();
+    }
+    /** Tick the level in use. */
+    private static void showMotionChoice(LinearLayout page) {
+        for (NavigationMotion.Level level : NavigationMotion.Level.values()) {
+            LinearLayout row = page.findViewWithTag("motion-" + level.key);
+            boolean on = level == NavigationMotion.level();
+            row.getChildAt(row.getChildCount() - 1).setVisibility(on ? VISIBLE : INVISIBLE);
+            NativeTheme.choiceSemantics(row, on);
+        }
     }
     private void openShortcut() {
         if (sliding || !LAUNCHER_SETTINGS.equals(detailKey)) return;
@@ -437,14 +498,14 @@ final class ControlCenterPanel extends FrameLayout {
             return;
         }
         int distance=px(SHEET_W);
-        if (!animate || NavigationMotion.INSTANT) {
+        if (!animate || NavigationMotion.instant()) {
             controls.setTranslationX(-distance);controls.setAlpha(0f);
             focusDetail(key, content, back);
             return;
         }
         detail.setTranslationX(distance);sliding=true;
-        controls.animate().translationX(-distance).alpha(0).setDuration(260).setInterpolator(new DecelerateInterpolator()).start();
-        detail.animate().translationX(0).setDuration(260).setInterpolator(new DecelerateInterpolator())
+        controls.animate().translationX(-distance).alpha(0).setDuration(NavigationMotion.ms(260)).setInterpolator(new DecelerateInterpolator()).start();
+        detail.animate().translationX(0).setDuration(NavigationMotion.ms(260)).setInterpolator(new DecelerateInterpolator())
             .withEndAction(()->finishTransition(()->focusDetail(key, content, back))).start();
     }
     private void focusDetail(String key, View content, View back) {
@@ -458,6 +519,7 @@ final class ControlCenterPanel extends FrameLayout {
             case "airplay": return getContext().getString(R.string.panel_airplay_caption);
             case "remote": return getContext().getString(R.string.panel_remote_caption);
             case "input": return getContext().getString(R.string.panel_inputs_caption);
+            case "motion": return getContext().getString(R.string.panel_motion_caption);
             case "shortcut": return getContext().getString(R.string.panel_shortcut_caption);
             case LAUNCHER_SETTINGS: return getContext().getString(R.string.panel_launcher_settings_caption);
             default: return null;
@@ -474,13 +536,13 @@ final class ControlCenterPanel extends FrameLayout {
         if (settingsChild != null) { openLauncherSettings(settingsChild); return; }
         systemPages.cancel();
         final LinearLayout old=detail;
-        if(NavigationMotion.INSTANT){
+        if(NavigationMotion.instant()){
             controls.setTranslationX(0f);controls.setAlpha(1f);
             showControls(old);return;
         }
         sliding=true;
-        controls.animate().translationX(0).alpha(1).setDuration(260).setInterpolator(new DecelerateInterpolator()).start();
-        old.animate().translationX(px(SHEET_W)).setDuration(260).setInterpolator(new DecelerateInterpolator()).withEndAction(()->finishTransition(()->showControls(old))).start();
+        controls.animate().translationX(0).alpha(1).setDuration(NavigationMotion.ms(260)).setInterpolator(new DecelerateInterpolator()).start();
+        old.animate().translationX(px(SHEET_W)).setDuration(NavigationMotion.ms(260)).setInterpolator(new DecelerateInterpolator()).withEndAction(()->finishTransition(()->showControls(old))).start();
     }
     private void showControls(View old){
         controls.setDescendantFocusability(ViewGroup.FOCUS_AFTER_DESCENDANTS);
